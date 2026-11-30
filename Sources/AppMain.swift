@@ -23,14 +23,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         popover = NSPopover()
-        popover.contentSize = NSSize(width: 416, height: 620)
+        popover.contentSize = NSSize(width: 416, height: 625)
         popover.behavior = .transient
-        popover.contentViewController = NSHostingController(rootView: MenuBarPopoverView(state: state))
+        popover.contentViewController = NSHostingController(
+            rootView: MenuBarPopoverView(state: state, webSync: state.webSync)
+        )
 
-        Publishers.Merge3(
+        Publishers.Merge4(
             state.$accounts.map { _ in () },
             state.$agyQuota.map { _ in () },
-            state.$colabLive.map { _ in () }
+            state.$colabLive.map { _ in () },
+            state.webSync.$shortMenuBarStatus.map { _ in () }
         )
         .receive(on: RunLoop.main)
         .sink { [weak self] _ in
@@ -51,6 +54,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             self?.showPopover()
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        state.webSync.terminateActiveBrowserImmediately()
     }
 
     private func updateStatusButton() {

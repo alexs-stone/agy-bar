@@ -9,10 +9,12 @@
 ## Highlights / 亮点
 
 - **Tiny & Zero-Dependency**: Pure Swift (`SwiftUI` + `AppKit` + `WebKit`), no Electron, no Node.js, no third-party dependencies.
-- **No Browser Cookie Scraping**: Never touches or decrypts your Safari/Chrome cookies. Each account uses its own native macOS 14+ `WKWebsiteDataStore(forIdentifier:)` isolated session container — sign in once per account, zero cross-account conflicts.
+- **No Browser Cookie Scraping & Zero Google "Unsafe App" Blocks**: Never touches or decrypts your personal Safari/Chrome/Brave cookies, and avoids embedded `WKWebView` sign-in (which Google blocks under RFC 8252). Instead, each account uses a genuine system browser (Chrome / Brave / Edge / Arc) with its own isolated `--user-data-dir` profile:
+  - **First time only**: Sign in once in a real browser window (full Passkey / 2FA support) — the window closes automatically right after login.
+  - **Every sync thereafter**: Runs **100% headlessly in the background (`--headless=new`)** with zero popups and zero re-logins.
 - **Dual Auto-Sync Engine**:
   1. **Local CLI Probe (instant, 0 tokens)**: Runs `AGY_CLI_DISABLE_AUTO_UPDATE=true agy -p "/usage" --output-format json` for live Antigravity 5h/weekly quotas and `colab whoami && colab usage` for live Colab CU balance & active GPU warnings.
-  2. **Per-Account Isolated WebKit Sync**: Automatically visits your GCP Billing Credits, Google Developer Program Benefits (checks unclaimed monthly `$100/$40/$10` grants), and Google Flow to parse live balances and expiry dates.
+  2. **Per-Account Headless Browser Sync**: Silently visits your GCP Billing Credits, Google Developer Program Benefits (checks unclaimed monthly `$100/$40/$10` grants), and Google Flow to parse live balances and expiry dates, with instant duplicate-account detection.
 - **2026 Eligibility Scope Engine**: Clearly flags the **Nov 16, 2026** rule — `$300` Free Trial covers VPS/infra (`VPS ✅`, `API ❌`), while monthly Ultra/Pro Gen AI credits cover both (`VPS ✅`, `API ✅`).
 - **Privacy-First Local Storage**: Account records are stored solely in `~/Library/Application Support/GoogleCreditsBar/accounts.json`, completely outside this repository.
 

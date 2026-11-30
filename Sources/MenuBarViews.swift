@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 import SwiftUI
-import WebKit
 
 @MainActor
 final class AppState: ObservableObject {
@@ -17,8 +16,11 @@ final class AppState: ObservableObject {
     private var pendingNewAccount: GoogleAccountRecord?
 
     init() {
-        self.accounts = LocalStore.load()
-        self.selectedAccountId = accounts.first?.id
+        // Auto-prune any leftover empty ghost records on startup
+        let loaded = LocalStore.load().filter { !$0.isEmptyGhost }
+        self.accounts = loaded
+        self.selectedAccountId = loaded.first?.id
+        LocalStore.save(loaded)
     }
 
     var selectedAccount: GoogleAccountRecord? {
@@ -29,8 +31,11 @@ final class AppState: ObservableObject {
     }
 
     var menuBarTitle: String {
-        let totalUSD = Parsers.computeMenuBarTotalVPSUSD(for: accounts)
         var parts: [String] = []
+        if let syncBadge = webSync.shortMenuBarStatus {
+            parts.append(syncBadge)
+        }
+        let totalUSD = Parsers.computeMenuBarTotalVPSUSD(for: accounts)
         if totalUSD > 0 {
             parts.append("$\(Int(totalUSD.rounded()))")
         }
@@ -53,7 +58,6 @@ final class AppState: ObservableObject {
             self.agyQuota = agyRes
             self.colabLive = colabRes
 
-            // Auto-sync live Colab CU only into the account matching canonical Google email
             if let cu = colabRes.balanceCU, let email = colabRes.email {
                 let targetCanon = GoogleEmailNormalizer.canonical(email)
                 if !targetCanon.isEmpty,
@@ -79,11 +83,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Starts login in an isolated WebKit container WITHOUT persisting a ghost account
-    /// until login/sync resolves a valid, non-duplicate Google account.
+    /// Opens a genuine system browser (Brave / Chrome / Edge) with a fresh isolated profile directory.
+    /// Does not persist any account record until login + duplicate check succeed.
     func addNewAccountAndLogin() {
         if let prevPending = pendingNewAccount {
-            removeIsolatedWebDataStore(for: prevPending.id)
+            AccountWebSyncController.removeIsolatedProfile(for: prevPending.id)
         }
         let draft = GoogleAccountRecord(
             id: UUID(),
@@ -99,17 +103,17 @@ final class AppState: ObservableObject {
             workloads: []
         )
         self.pendingNewAccount = draft
-        syncAccountViaWeb(draft, autoStart: false, wipeSessionFirst: false)
+        syncAccountViaWeb(draft, forceInteractiveLogin: true, wipeSessionFirst: false)
     }
 
     func syncAccountViaWeb(
         _ account: GoogleAccountRecord,
-        autoStart: Bool = true,
+        forceInteractiveLogin: Bool = false,
         wipeSessionFirst: Bool = false
     ) {
-        webSync.openLoginAndSync(
+        webSync.startSync(
             for: account,
-            autoStartSync: autoStart,
+            forceInteractiveLogin: forceInteractiveLogin,
             wipeSessionFirst: wipeSessionFirst,
             onCheckDuplicateEmail: { [weak self] detectedEmail in
                 guard let self else { return nil }
@@ -129,21 +133,20 @@ final class AppState: ObservableObject {
                     LocalStore.save(self.accounts)
                 }
                 self.selectedAccountId = existing.id
-                self.removeIsolatedWebDataStore(for: account.id)
-                self.showToast("已切回「\(existing.alias)」，重复账号已移除")
+                AccountWebSyncController.removeIsolatedProfile(for: account.id)
+                self.showToast("已切回「\(existing.alias)」，重复登录已清理")
             },
-            onWindowClosedWithoutCompletion: { [weak self] in
+            onLoginCancelledForNewAccount: { [weak self] in
                 guard let self else { return }
                 if self.pendingNewAccount?.id == account.id {
                     let cancelId = account.id
                     self.pendingNewAccount = nil
-                    self.removeIsolatedWebDataStore(for: cancelId)
+                    AccountWebSyncController.removeIsolatedProfile(for: cancelId)
                 }
             },
             onComplete: { [weak self] result in
                 guard let self else { return }
 
-                // Final guard against duplicate email before saving
                 if let email = result.detectedEmail,
                    let dup = Parsers.findDuplicateEmailAccount(email: email, excludingId: account.id, in: self.accounts) {
                     if self.pendingNewAccount?.id == account.id {
@@ -152,7 +155,7 @@ final class AppState: ObservableObject {
                     self.accounts.removeAll { $0.id == account.id }
                     self.selectedAccountId = dup.id
                     LocalStore.save(self.accounts)
-                    self.removeIsolatedWebDataStore(for: account.id)
+                    AccountWebSyncController.removeIsolatedProfile(for: account.id)
                     self.showToast("⚠️ \(email) 已存在于「\(dup.alias)」，已自动去重")
                     return
                 }
@@ -217,6 +220,9 @@ final class AppState: ObservableObject {
                 LocalStore.save(self.accounts)
                 self.showToast(result.summaryMessage)
                 self.refreshLocalCLIs()
+            },
+            onError: { [weak self] errMsg in
+                self?.showToast("⚠️ \(errMsg)")
             }
         )
     }
@@ -250,7 +256,7 @@ final class AppState: ObservableObject {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "确定删除账号「\(acc.alias)」？"
-        alert.informativeText = "这会从本地列表中移除 \(acc.email.isEmpty ? acc.alias : acc.email)，并清空该账号专属的 WebKit 登录 Cookie（不影响系统浏览器）。"
+        alert.informativeText = "这会从本地列表中移除 \(acc.email.isEmpty ? acc.alias : acc.email)，并彻底清理该账号的独立浏览器登录目录（不影响你自己的日常浏览器）。"
         alert.addButton(withTitle: "删除账号")
         alert.addButton(withTitle: "取消")
         NSApp.activate(ignoringOtherApps: true)
@@ -266,15 +272,7 @@ final class AppState: ObservableObject {
             selectedAccountId = accounts.first?.id
         }
         LocalStore.save(accounts)
-        removeIsolatedWebDataStore(for: id)
-    }
-
-    private func removeIsolatedWebDataStore(for id: UUID) {
-        // Delay briefly so any closing WKWebView releases its dataStore reference first
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            try? await WKWebsiteDataStore.remove(forIdentifier: id)
-        }
+        AccountWebSyncController.removeIsolatedProfile(for: id)
     }
 
     func showScopeMatrixWindow() {
@@ -301,16 +299,17 @@ final class AppState: ObservableObject {
     func showToast(_ msg: String) {
         toastMessage = msg
         Task {
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
             if toastMessage == msg { toastMessage = nil }
         }
     }
 }
 
-// MARK: - Menu Bar Popover UI (CodexBar-Inspired Native macOS Craft)
+// MARK: - Menu Bar Popover UI
 
 struct MenuBarPopoverView: View {
     @ObservedObject var state: AppState
+    @ObservedObject var webSync: AccountWebSyncController
 
     var body: some View {
         VStack(spacing: 0) {
@@ -318,7 +317,21 @@ struct MenuBarPopoverView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let toast = state.toastMessage {
+                    if webSync.isSyncing {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(webSync.statusText)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(2)
+                            Spacer()
+                            Button("取消") {
+                                webSync.cancelActiveSync()
+                            }
+                            .controlSize(.mini)
+                        }
+                        .padding(9)
+                        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+                    } else if let toast = state.toastMessage {
                         Text(toast)
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.white)
@@ -337,7 +350,7 @@ struct MenuBarPopoverView: View {
             Divider()
             footerBar
         }
-        .frame(width: 416, height: 620)
+        .frame(width: 416, height: 625)
         .onAppear {
             if state.agyQuota == nil {
                 state.refreshLocalCLIs()
@@ -376,6 +389,7 @@ struct MenuBarPopoverView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .disabled(webSync.isSyncing)
             }
 
             if !state.accounts.isEmpty {
@@ -388,7 +402,7 @@ struct MenuBarPopoverView: View {
                             } label: {
                                 HStack(spacing: 4) {
                                     Circle()
-                                        .fill(acc.isEmptyGhost ? Color.gray : (acc.monthlyBenefitActionRequired ? Color.orange : Color.green))
+                                        .fill(acc.monthlyBenefitActionRequired ? Color.orange : Color.green)
                                         .frame(width: 6, height: 6)
                                     Text(acc.alias)
                                         .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
@@ -404,7 +418,7 @@ struct MenuBarPopoverView: View {
                             .contextMenu {
                                 Button("修改备注名...") { state.promptRenameAccount(acc) }
                                 Button("清空登录态并换号重登") {
-                                    state.syncAccountViaWeb(acc, autoStart: false, wipeSessionFirst: true)
+                                    state.syncAccountViaWeb(acc, forceInteractiveLogin: true, wipeSessionFirst: true)
                                 }
                                 Divider()
                                 Button("删除此账号", role: .destructive) {
@@ -512,6 +526,7 @@ struct MenuBarPopoverView: View {
     private var accountCreditsSection: some View {
         if let acc = state.selectedAccount {
             let summary = Parsers.computeSummary(for: acc)
+            let hasSavedSession = AccountWebSyncController.hasSavedProfile(for: acc.id)
             let sharedBillingPeer = Parsers.findSharedBillingAccount(
                 billingId: acc.billingAccountId,
                 excludingId: acc.id,
@@ -521,28 +536,29 @@ struct MenuBarPopoverView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 6) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(acc.email.isEmpty ? "\(acc.alias)（未完成登录同步）" : acc.email)
+                        Text(acc.email.isEmpty ? acc.alias : acc.email)
                             .font(.system(size: 12.5, weight: .semibold))
-                        Text("\(acc.plan) · \(acc.trialUpgraded ? "正式结算" : "试用保护态")\(acc.lastWebSyncAt.isEmpty ? "" : " · 同步于 \(acc.lastWebSyncAt)")")
+                        Text("\(acc.plan) · \(hasSavedSession ? "🔒 已记住登录(静默同步)" : "🔑 首次同步需登录一次")")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button {
-                        state.syncAccountViaWeb(acc, autoStart: true)
+                        state.syncAccountViaWeb(acc, forceInteractiveLogin: false, wipeSessionFirst: false)
                     } label: {
-                        Label("自动同步", systemImage: "bolt.fill")
+                        Label(webSync.isSyncing ? "同步中" : "自动同步", systemImage: "bolt.fill")
                             .font(.system(size: 11.5, weight: .semibold))
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .disabled(webSync.isSyncing)
 
                     Menu {
                         Button("✏️ 修改备注名...") {
                             state.promptRenameAccount(acc)
                         }
                         Button("🔄 清空登录态并换号重登") {
-                            state.syncAccountViaWeb(acc, autoStart: false, wipeSessionFirst: true)
+                            state.syncAccountViaWeb(acc, forceInteractiveLogin: true, wipeSessionFirst: true)
                         }
                         Divider()
                         Button("🗑️ 删除此账号", role: .destructive) {
@@ -589,7 +605,6 @@ struct MenuBarPopoverView: View {
                     .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                 }
 
-                // VPS Runway summary
                 if summary.monthlyVPSBurn > 0, let runway = summary.vpsRunwayMonths {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -607,29 +622,15 @@ struct MenuBarPopoverView: View {
                     .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                 }
 
-                if acc.credits.isEmpty {
-                    VStack(spacing: 8) {
-                        Text("该账号尚未同步到赠金明细")
-                            .font(.system(size: 12, weight: .medium))
-                        Text("点右上角「⚡ 自动同步」读取（若登录的是已添加过的重复 Google 账号，会自动拦截并提示去重）。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(14)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                } else {
-                    ForEach(acc.credits) { c in
-                        creditRowCard(c)
-                    }
+                ForEach(acc.credits) { c in
+                    creditRowCard(c)
                 }
             }
         } else {
             VStack(spacing: 10) {
                 Text("还没有绑定 Google 账号")
                     .font(.system(size: 13, weight: .semibold))
-                Text("点右上角「添加账号」登录一次，即可自动读取 GCP $300/$100 赠金、Colab 与 Flow 积分并标注可用范围。")
+                Text("点右上角「添加账号」在真实浏览器独立窗口登录一次（支持 Passkey/两步验证），之后每次自动后台静默刷新，无需再登。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

@@ -26,7 +26,6 @@ swiftc -O -swift-version 5 \
   -parse-as-library \
   -framework AppKit \
   -framework SwiftUI \
-  -framework WebKit \
   -framework Combine \
   "$ROOT_DIR/Sources/Models.swift" \
   "$ROOT_DIR/Sources/Parsers.swift" \

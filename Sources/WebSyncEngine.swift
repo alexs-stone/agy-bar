@@ -1,7 +1,6 @@
 import AppKit
+import Darwin
 import Foundation
-import SwiftUI
-import WebKit
 
 struct WebSyncResult {
     var detectedEmail: String?
@@ -14,360 +13,634 @@ struct WebSyncResult {
     var summaryMessage: String
 }
 
-@MainActor
-final class AccountWebSyncController: NSObject, ObservableObject, WKNavigationDelegate, NSWindowDelegate {
-    @Published var statusText: String = "准备就绪"
-    @Published var isSyncing: Bool = false
-    @Published var needsUserLogin: Bool = false
-    @Published var duplicateBannerText: String? = nil
+enum BrowserEngineError: LocalizedError {
+    case noChromiumBrowserInstalled
+    case launchFailed(String)
+    case cdpPortTimeout
+    case loginCancelledByUser
+    case loginTimedOut
+    case sessionNeedsInteractiveLogin
+    case cdpTimeout(String)
 
-    private var window: NSWindow?
-    private var webView: WKWebView?
-    private var currentAccount: GoogleAccountRecord?
-    private var onComplete: ((WebSyncResult) -> Void)?
-    private var onCheckDuplicateEmail: ((String) -> GoogleAccountRecord?)?
-    private var onResolveDuplicateKeepExisting: ((GoogleAccountRecord) -> Void)?
-    private var onWindowClosedWithoutCompletion: (() -> Void)?
+    var errorDescription: String? {
+        switch self {
+        case .noChromiumBrowserInstalled:
+            return "未检测到 Chrome / Brave / Edge / Arc 浏览器，请安装任一主流 Chromium 内核浏览器以完成 Google 安全登录。"
+        case .launchFailed(let msg):
+            return "启动独立浏览器隔离盒失败：\(msg)"
+        case .cdpPortTimeout:
+            return "等待浏览器调试通道超时，请重试。"
+        case .loginCancelledByUser:
+            return "已取消登录（窗口已关闭）"
+        case .loginTimedOut:
+            return "等待 Google 登录超时（5 分钟），请重试。"
+        case .sessionNeedsInteractiveLogin:
+            return "需要首次登录 Google"
+        case .cdpTimeout(let step):
+            return "页面通讯超时（\(step)）"
+        }
+    }
+}
+
+/// Drives a genuine system Chromium browser (Chrome / Brave / Edge / Arc) using a per-account
+/// isolated `--user-data-dir` inside `~/Library/Application Support/GoogleCreditsBar/browser-profiles/<uuid>`.
+/// - First login opens a real browser window (100% Passkey / 2FA compatible, never triggers Google's embedded WebView block, never touches personal browser cookies).
+/// - All subsequent syncs run silently in `--headless=new` background mode without popping any window or asking to re-login.
+@MainActor
+final class AccountWebSyncController: ObservableObject {
+    @Published var statusText: String = ""
+    @Published var shortMenuBarStatus: String? = nil
+    @Published var isSyncing: Bool = false
 
     private var syncTask: Task<Void, Never>?
-    private var loginWatchTask: Task<Void, Never>?
-    private var didFinishSuccessfully: Bool = false
-    private var isClosingProgrammatically: Bool = false
+    private nonisolated(unsafe) var activeProcess: Process?
 
-    func openLoginAndSync(
+    static var profilesRootDir: URL {
+        LocalStore.supportDir.appendingPathComponent("browser-profiles", isDirectory: true)
+    }
+
+    static func profileDir(for accountId: UUID) -> URL {
+        profilesRootDir.appendingPathComponent(accountId.uuidString, isDirectory: true)
+    }
+
+    static func hasSavedProfile(for accountId: UUID) -> Bool {
+        let cookiesPath = profileDir(for: accountId)
+            .appendingPathComponent("Default")
+            .appendingPathComponent("Cookies")
+            .path
+        return FileManager.default.fileExists(atPath: cookiesPath)
+    }
+
+    static func findInstalledChromiumExecutable() -> (name: String, path: String)? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let roots = ["/Applications", "\(home)/Applications"]
+        let browsers: [(String, String)] = [
+            ("Google Chrome", "Google Chrome.app/Contents/MacOS/Google Chrome"),
+            ("Brave", "Brave Browser.app/Contents/MacOS/Brave Browser"),
+            ("Microsoft Edge", "Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+            ("Arc", "Arc.app/Contents/MacOS/Arc"),
+            ("Chromium", "Chromium.app/Contents/MacOS/Chromium"),
+            ("Vivaldi", "Vivaldi.app/Contents/MacOS/Vivaldi"),
+            ("Chrome for Testing", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing")
+        ]
+        for root in roots {
+            for (name, rel) in browsers {
+                let full = "\(root)/\(rel)"
+                if FileManager.default.isExecutableFile(atPath: full) {
+                    return (name, full)
+                }
+            }
+        }
+        return nil
+    }
+
+    func cancelActiveSync() {
+        syncTask?.cancel()
+        syncTask = nil
+        terminateActiveBrowserImmediately()
+        isSyncing = false
+        shortMenuBarStatus = nil
+        statusText = "已停止同步"
+    }
+
+    nonisolated func terminateActiveBrowserImmediately() {
+        guard let proc = activeProcess else { return }
+        if proc.isRunning {
+            let pid = proc.processIdentifier
+            proc.terminate()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+                if proc.isRunning {
+                    kill(pid, SIGKILL)
+                }
+            }
+        }
+        activeProcess = nil
+    }
+
+    static func removeIsolatedProfile(for accountId: UUID) {
+        let dir = profileDir(for: accountId)
+        Task.detached(priority: .utility) {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    func startSync(
         for account: GoogleAccountRecord,
-        autoStartSync: Bool,
-        wipeSessionFirst: Bool = false,
+        forceInteractiveLogin: Bool,
+        wipeSessionFirst: Bool,
         onCheckDuplicateEmail: @escaping (String) -> GoogleAccountRecord?,
         onResolveDuplicateKeepExisting: @escaping (GoogleAccountRecord) -> Void,
-        onWindowClosedWithoutCompletion: @escaping () -> Void,
-        onComplete: @escaping (WebSyncResult) -> Void
+        onLoginCancelledForNewAccount: @escaping () -> Void,
+        onComplete: @escaping (WebSyncResult) -> Void,
+        onError: @escaping (String) -> Void
     ) {
-        syncTask?.cancel()
-        loginWatchTask?.cancel()
+        cancelActiveSync()
 
-        // Close any previously open sync window cleanly without triggering cancel callback for the new session
-        if let existingWin = self.window {
-            isClosingProgrammatically = true
-            existingWin.close()
-            self.window = nil
-            isClosingProgrammatically = false
+        guard let browser = Self.findInstalledChromiumExecutable() else {
+            onError(BrowserEngineError.noChromiumBrowserInstalled.localizedDescription)
+            return
         }
 
-        self.currentAccount = account
-        self.onCheckDuplicateEmail = onCheckDuplicateEmail
-        self.onResolveDuplicateKeepExisting = onResolveDuplicateKeepExisting
-        self.onWindowClosedWithoutCompletion = onWindowClosedWithoutCompletion
-        self.onComplete = onComplete
-        self.didFinishSuccessfully = false
-        self.duplicateBannerText = nil
-        self.needsUserLogin = !autoStartSync
-        self.isSyncing = false
-
-        let store = WKWebsiteDataStore(forIdentifier: account.id)
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = store
-        config.preferences.javaScriptCanOpenWindowsAutomatically = true
-
-        let wv = WKWebView(frame: .zero, configuration: config)
-        wv.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
-        wv.navigationDelegate = self
-        self.webView = wv
-
-        let hostView = NSHostingView(
-            rootView: WebSyncWindowView(
-                controller: self,
-                accountAlias: account.alias,
-                webView: wv
-            )
-        )
-        let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1080, height: 760),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        win.title = "Google Credits Bar — 账号登录与同步 (\(account.alias))"
-        win.contentView = hostView
-        win.center()
-        win.isReleasedWhenClosed = false
-        win.delegate = self
-        self.window = win
-
-        NSApp.activate(ignoringOtherApps: true)
-        win.makeKeyAndOrderFront(nil)
-
-        if wipeSessionFirst {
-            Task { @MainActor in
-                await clearWebViewSession(wv)
-                beginInteractiveLogin(wv)
-            }
-        } else if autoStartSync {
-            runAutoSyncPipeline()
-        } else {
-            beginInteractiveLogin(wv)
-        }
-    }
-
-    func switchGoogleAccountAndRelogin() {
-        guard let wv = webView else { return }
-        syncTask?.cancel()
-        loginWatchTask?.cancel()
-        isSyncing = false
-        duplicateBannerText = nil
-        Task { @MainActor in
-            statusText = "正在清空当前隔离盒登录态，准备切换新 Google 账号..."
-            await clearWebViewSession(wv)
-            beginInteractiveLogin(wv)
-        }
-    }
-
-    private func beginInteractiveLogin(_ wv: WKWebView) {
-        needsUserLogin = true
-        isSyncing = false
-        statusText = "请登录 Google 账号（独立隔离盒，不碰主浏览器 Cookie），登录成功后将自动检测并抓数"
-        if let url = URL(string: "https://myaccount.google.com/email") {
-            wv.load(URLRequest(url: url))
-        }
-        startLoginCompletionWatcher(wv)
-    }
-
-    private func startLoginCompletionWatcher(_ wv: WKWebView) {
-        loginWatchTask?.cancel()
-        loginWatchTask = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                if Task.isCancelled || isSyncing { return }
-                let href = wv.url?.absoluteString ?? ""
-                if !wv.isLoading,
-                   !href.isEmpty,
-                   !isGoogleAuthURL(href),
-                   (href.contains("myaccount.google.com") || href.contains("console.cloud.google.com")) {
-                    try? await Task.sleep(nanoseconds: 800_000_000)
-                    let afterHref = wv.url?.absoluteString ?? ""
-                    if !isGoogleAuthURL(afterHref) && !isSyncing {
-                        runAutoSyncPipeline()
-                        return
-                    }
-                }
-            }
-        }
-    }
-
-    func runAutoSyncPipeline() {
-        guard let account = currentAccount, let wv = webView else { return }
-        loginWatchTask?.cancel()
-        syncTask?.cancel()
-        duplicateBannerText = nil
         isSyncing = true
-        needsUserLogin = false
+        let profileURL = Self.profileDir(for: account.id)
 
         syncTask = Task { @MainActor in
-            var detectedEmail: String? = account.email.isEmpty ? nil : account.email
-            var detectedBillingId: String? = account.billingAccountId.isEmpty ? nil : account.billingAccountId
-            var detectedPlan: String? = nil
-            var detectedTrialUpgraded: Bool? = nil
-            var foundCredits: [CreditBucket] = []
-            var benefitsAction: Bool? = nil
-            var flowResult: (Double, String)? = nil
-
-            // Step 0: Verify signed-in Google email immediately & guard against duplicate accounts
-            statusText = "0/3 正在核验当前登录的 Google 账号身份..."
-            let curHref = wv.url?.absoluteString ?? ""
-            if !curHref.contains("myaccount.google.com/email") {
-                if let url = URL(string: "https://myaccount.google.com/email") {
-                    wv.load(URLRequest(url: url))
-                }
+            defer {
+                self.isSyncing = false
+                self.shortMenuBarStatus = nil
             }
 
-            let identityReady = await waitForNonLoginPage(wv, expectedHostSubstring: "myaccount.google.com", maxSeconds: 15)
-            if !identityReady {
-                isSyncing = false
-                needsUserLogin = true
-                statusText = "请先在下方登录 Google 账号（登录完成后会自动开始同步）"
-                startLoginCompletionWatcher(wv)
-                return
-            }
-
-            if let liveEmail = await pollSignedInEmail(wv, maxSeconds: 6) {
-                detectedEmail = liveEmail
-            }
-
-            // Immediate duplicate check BEFORE spending 25s loading GCP/Benefits/Flow!
-            if let email = detectedEmail, let dup = onCheckDuplicateEmail?(email) {
-                handleDuplicateAccountDetected(email: email, existing: dup)
-                return
-            }
-
-            // Step 1: GCP Billing Account & Credits
-            let billingTarget = detectedBillingId.map { "https://console.cloud.google.com/billing/\($0)/credits/all" }
-                ?? "https://console.cloud.google.com/billing"
-            statusText = "1/3 正在打开 GCP Billing 读取赠金余额..."
-            if let url = URL(string: billingTarget) {
-                wv.load(URLRequest(url: url))
-            }
-
-            if await waitForNonLoginPage(wv, expectedHostSubstring: "console.cloud.google.com", maxSeconds: 20) {
-                // Poll up to 15s for Angular SPA to render Billing ID (or confirm no billing account)
-                let meta = await pollConsoleMeta(wv, maxSeconds: 15)
-                if let em = meta.email, !em.isEmpty, detectedEmail == nil {
-                    detectedEmail = em
-                    if let dup = onCheckDuplicateEmail?(em) {
-                        handleDuplicateAccountDetected(email: em, existing: dup)
-                        return
-                    }
-                }
-                if let bid = meta.billingId, !bid.isEmpty {
-                    detectedBillingId = bid
-                }
-                if let upg = meta.trialUpgraded {
-                    detectedTrialUpgraded = upg
+            do {
+                if wipeSessionFirst {
+                    statusText = "正在清空当前账号隔离登录态..."
+                    shortMenuBarStatus = "清理中..."
+                    try? FileManager.default.removeItem(at: profileURL)
                 }
 
-                // Navigate to /credits/all if we have a Billing Account ID
-                let currentBillingHref = wv.url?.absoluteString ?? ""
-                if let bid = detectedBillingId {
-                    if !currentBillingHref.contains("/credits") {
-                        statusText = "1/3 已识别结算号 \(bid)，正在读取 Credits 明细表..."
-                        if let creditsURL = URL(string: "https://console.cloud.google.com/billing/\(bid)/credits/all") {
-                            wv.load(URLRequest(url: creditsURL))
-                            _ = await waitForNonLoginPage(wv, expectedHostSubstring: "console.cloud.google.com", maxSeconds: 18)
+                try FileManager.default.createDirectory(at: profileURL, withIntermediateDirectories: true)
+
+                var needInteractive = forceInteractiveLogin || wipeSessionFirst || !Self.hasSavedProfile(for: account.id)
+
+                // Attempt silent headless background sync first whenever a profile already exists on disk
+                if !needInteractive {
+                    do {
+                        let outcome = try await runHeadlessScrapeSession(
+                            browserPath: browser.path,
+                            profileURL: profileURL,
+                            account: account,
+                            onCheckDuplicateEmail: onCheckDuplicateEmail
+                        )
+                        switch outcome {
+                        case .completed(let res):
+                            statusText = "✅ \(res.summaryMessage)"
+                            onComplete(res)
+                            return
+                        case .duplicateDetected(let email, let existing):
+                            await presentDuplicateAlert(
+                                email: email,
+                                existing: existing,
+                                account: account,
+                                onReloginDifferentAccount: { [weak self = self] in
+                                    self?.startSync(
+                                        for: account,
+                                        forceInteractiveLogin: true,
+                                        wipeSessionFirst: true,
+                                        onCheckDuplicateEmail: onCheckDuplicateEmail,
+                                        onResolveDuplicateKeepExisting: onResolveDuplicateKeepExisting,
+                                        onLoginCancelledForNewAccount: onLoginCancelledForNewAccount,
+                                        onComplete: onComplete,
+                                        onError: onError
+                                    )
+                                },
+                                onKeepExisting: {
+                                    onResolveDuplicateKeepExisting(existing)
+                                }
+                            )
+                            return
                         }
+                    } catch BrowserEngineError.sessionNeedsInteractiveLogin {
+                        needInteractive = true
                     }
-
-                    let creditsPayload = await pollGCPCreditsTableText(wv, maxSeconds: 18)
-                    foundCredits = Parsers.parseGCPCreditsText(creditsPayload)
                 }
-            }
 
-            // Step 2: Google Developer Program Benefits
-            statusText = "2/3 正在检查 Developer Program 月度赠金与订阅档位..."
-            if let benURL = URL(string: "https://me.developers.google.com/benefits") {
-                wv.load(URLRequest(url: benURL))
-                if await waitForNonLoginPage(wv, expectedHostSubstring: "developers.google.com", maxSeconds: 14) {
-                    let benText = await pollPageText(wv, maxSeconds: 12) { text in
-                        text.localizedCaseInsensitiveContains("Gen AI") ||
-                        text.localizedCaseInsensitiveContains("Monthly Google Skills") ||
-                        text.localizedCaseInsensitiveContains("No benefits")
-                    }
-                    if !benText.isEmpty {
-                        let parsedBen = Parsers.parseBenefitsPage(benText)
-                        benefitsAction = parsedBen.actionRequired
-                        if let p = parsedBen.detectedPlan {
-                            detectedPlan = p
+                if Task.isCancelled { return }
+
+                // First-time or expired session: open genuine system browser window once (no WebSocket attached during login!)
+                if needInteractive {
+                    statusText = "🔐 请在刚弹出的 \(browser.name) 独立窗口登录 Google（登录成功后会自动关窗并转后台抓数，以后无需再登）"
+                    shortMenuBarStatus = "待登录..."
+
+                    try await runInteractiveBrowserLogin(
+                        browserPath: browser.path,
+                        profileURL: profileURL
+                    )
+                }
+
+                if Task.isCancelled { return }
+
+                // Now cookies are persisted cleanly on disk — run silent headless sync!
+                let outcome = try await runHeadlessScrapeSession(
+                    browserPath: browser.path,
+                    profileURL: profileURL,
+                    account: account,
+                    onCheckDuplicateEmail: onCheckDuplicateEmail
+                )
+
+                switch outcome {
+                case .completed(let res):
+                    statusText = "✅ \(res.summaryMessage)"
+                    onComplete(res)
+                case .duplicateDetected(let email, let existing):
+                    await presentDuplicateAlert(
+                        email: email,
+                        existing: existing,
+                        account: account,
+                        onReloginDifferentAccount: { [weak self = self] in
+                            self?.startSync(
+                                for: account,
+                                forceInteractiveLogin: true,
+                                wipeSessionFirst: true,
+                                onCheckDuplicateEmail: onCheckDuplicateEmail,
+                                onResolveDuplicateKeepExisting: onResolveDuplicateKeepExisting,
+                                onLoginCancelledForNewAccount: onLoginCancelledForNewAccount,
+                                onComplete: onComplete,
+                                onError: onError
+                            )
+                        },
+                        onKeepExisting: {
+                            onResolveDuplicateKeepExisting(existing)
                         }
-                    }
+                    )
                 }
+            } catch is CancellationError {
+                onLoginCancelledForNewAccount()
+            } catch BrowserEngineError.loginCancelledByUser {
+                statusText = "已取消登录"
+                onLoginCancelledForNewAccount()
+            } catch {
+                let msg = error.localizedDescription
+                statusText = "⚠️ \(msg)"
+                onLoginCancelledForNewAccount()
+                onError(msg)
             }
-
-            // Step 3: Google Flow AI Credits (opens Account details dialog to read exact balance & reset date)
-            statusText = "3/3 正在检查 Google Flow 月度积分..."
-            if let flowURL = URL(string: "https://flow.google.com/") {
-                wv.load(URLRequest(url: flowURL))
-                if await waitForNonLoginPage(wv, expectedHostSubstring: "google", maxSeconds: 14) {
-                    let flowText = await inspectFlowCreditsText(wv, maxSeconds: 10)
-                    if let parsedFlow = Parsers.parseFlowCreditsFromText(flowText) {
-                        flowResult = parsedFlow
-                    }
-                    if detectedEmail == nil, let em = extractEmailFromRawText(flowText) {
-                        detectedEmail = em
-                    }
-                }
-            }
-
-            // Final safety duplicate check in case email was only discovered in Step 1/3
-            if let email = detectedEmail, let dup = onCheckDuplicateEmail?(email) {
-                handleDuplicateAccountDetected(email: email, existing: dup)
-                return
-            }
-
-            var parts: [String] = []
-            if let em = detectedEmail { parts.append(em) }
-            parts.append("GCP 赠金 \(foundCredits.count) 笔")
-            if let fl = flowResult { parts.append("Flow \(Int(fl.0)) CR") }
-            if benefitsAction == true { parts.append("⚠️ 本月赠金待领取") }
-            let summary = "同步完成：" + parts.joined(separator: " · ")
-
-            statusText = "✅ \(summary)"
-            isSyncing = false
-            didFinishSuccessfully = true
-
-            let result = WebSyncResult(
-                detectedEmail: detectedEmail,
-                detectedBillingId: detectedBillingId,
-                detectedPlan: detectedPlan,
-                detectedTrialUpgraded: detectedTrialUpgraded,
-                gcpCredits: foundCredits,
-                benefitsActionRequired: benefitsAction,
-                flowCredits: flowResult,
-                summaryMessage: summary
-            )
-            onComplete?(result)
         }
     }
 
-    private func handleDuplicateAccountDetected(email: String, existing: GoogleAccountRecord) {
-        isSyncing = false
-        needsUserLogin = true
-        let msg = "该 Google 账号（\(email)）已在「\(existing.alias)」中添加过，无需重复登录！"
-        duplicateBannerText = msg
-        statusText = "⚠️ \(msg)"
+    // MARK: - Duplicate Account Native Alert
 
+    private func presentDuplicateAlert(
+        email: String,
+        existing: GoogleAccountRecord,
+        account: GoogleAccountRecord,
+        onReloginDifferentAccount: @escaping () -> Void,
+        onKeepExisting: @escaping () -> Void
+    ) async {
+        statusText = "⚠️ 重复账号：\(email) 已存在于「\(existing.alias)」"
+        shortMenuBarStatus = nil
+
+        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "检测到重复的 Google 账号"
-        alert.informativeText = "你当前登录的 \(email) 已经存在于账号「\(existing.alias)」中。\n\n• 想添加第二个不同账号：点「换其他账号重新登录」，会自动清空当前窗口 Cookie。\n• 不需要第二个账号：点「切回已有账号并移除重复项」。"
+        alert.informativeText = "你刚刚登录的 \(email) 已经存在于「\(existing.alias)」中，无需重复绑定。\n\n• 想添加你的第二个 Google 账号：点「换其他账号重新登录」（会自动清空刚才的隔离登录态）。\n• 不需要第二个账号：点「切回已有账号并移除重复项」。"
         alert.addButton(withTitle: "换其他账号重新登录")
         alert.addButton(withTitle: "切回「\(existing.alias)」并移除重复项")
 
-        let handleChoice: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard let self else { return }
-            if response == .alertFirstButtonReturn {
-                self.switchGoogleAccountAndRelogin()
-            } else {
-                self.didFinishSuccessfully = true
-                self.onResolveDuplicateKeepExisting?(existing)
-                self.closeWindow()
-            }
-        }
-
-        if let win = self.window {
-            alert.beginSheetModal(for: win, completionHandler: handleChoice)
+        let resp = alert.runModal()
+        if resp == .alertFirstButtonReturn {
+            onReloginDifferentAccount()
         } else {
-            let resp = alert.runModal()
-            handleChoice(resp)
+            onKeepExisting()
         }
     }
 
-    func closeWindow() {
-        syncTask?.cancel()
-        loginWatchTask?.cancel()
-        isSyncing = false
-        window?.close()
+    // MARK: - Phase 1: Genuine System Browser Interactive Login (Zero WebSocket Attached During Sign-In)
+
+    private func runInteractiveBrowserLogin(browserPath: String, profileURL: URL) async throws {
+        cleanStaleProfileLocks(profileURL)
+        let session = try await launchBrowserProcess(
+            browserPath: browserPath,
+            profileURL: profileURL,
+            headless: false,
+            initialURL: "https://myaccount.google.com/email"
+        )
+
+        defer {
+            Task.detached { [session] in
+                await Self.gracefullyCloseBrowser(session)
+            }
+        }
+
+        // Poll plain HTTP /json/list (no CDP WebSocket attached to page!) until Google login lands on myaccount.google.com
+        let maxTicks = 300 // 5 minutes max for 2FA / Passkey
+        for _ in 0..<maxTicks {
+            try Task.checkCancellation()
+            if !session.process.isRunning {
+                throw BrowserEngineError.loginCancelledByUser
+            }
+            if let pages = await fetchCDPPages(port: session.port) {
+                let landed = pages.contains { page in
+                    let u = page.url.lowercased()
+                    return !Self.isGoogleAuthURL(u) &&
+                           u.contains("myaccount.google.com") &&
+                           !u.contains("signin")
+                }
+                if landed {
+                    // Let cookies settle for 1.5s, then close the visible window gracefully via Browser.close
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    await Self.gracefullyCloseBrowser(session)
+                    self.activeProcess = nil
+                    return
+                }
+            }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        throw BrowserEngineError.loginTimedOut
     }
 
-    func windowWillClose(_ notification: Notification) {
-        syncTask?.cancel()
-        loginWatchTask?.cancel()
-        isSyncing = false
-        if !isClosingProgrammatically && !didFinishSuccessfully {
-            onWindowClosedWithoutCompletion?()
+    // MARK: - Phase 2: Silent Headless Background Sync Over Localhost CDP
+
+    private enum ScrapeOutcome {
+        case completed(WebSyncResult)
+        case duplicateDetected(email: String, existing: GoogleAccountRecord)
+    }
+
+    private func runHeadlessScrapeSession(
+        browserPath: String,
+        profileURL: URL,
+        account: GoogleAccountRecord,
+        onCheckDuplicateEmail: @escaping (String) -> GoogleAccountRecord?
+    ) async throws -> ScrapeOutcome {
+        statusText = "后台静默同步 0/3：正在核验登录状态..."
+        shortMenuBarStatus = "同步 0/3"
+
+        cleanStaleProfileLocks(profileURL)
+        let session = try await launchBrowserProcess(
+            browserPath: browserPath,
+            profileURL: profileURL,
+            headless: true,
+            initialURL: "about:blank"
+        )
+
+        defer {
+            self.activeProcess = nil
+            Task.detached { [session] in
+                await Self.gracefullyCloseBrowser(session)
+            }
+        }
+
+        guard let pageWSURL = await waitForFirstPageWebSocket(port: session.port, maxSeconds: 10) else {
+            throw BrowserEngineError.cdpPortTimeout
+        }
+
+        let cdp = CDPPageClient(wsURL: pageWSURL)
+        defer { cdp.close() }
+
+        // Ensure clean desktop User-Agent (strip "HeadlessChrome" -> "Chrome") & 1280x900 desktop layout
+        if let cleanUA = await fetchCleanUserAgent(port: session.port) {
+            _ = try? await cdp.call("Network.enable")
+            _ = try? await cdp.call("Network.setUserAgentOverride", params: ["userAgent": cleanUA])
+        }
+        _ = try? await cdp.call("Emulation.setDeviceMetricsOverride", params: [
+            "width": 1280,
+            "height": 900,
+            "deviceScaleFactor": 2,
+            "mobile": false
+        ])
+
+        var detectedEmail: String? = account.email.isEmpty ? nil : account.email
+        var detectedBillingId: String? = account.billingAccountId.isEmpty ? nil : account.billingAccountId
+        var detectedPlan: String? = nil
+        var detectedTrialUpgraded: Bool? = nil
+        var foundCredits: [CreditBucket] = []
+        var benefitsAction: Bool? = nil
+        var flowResult: (Double, String)? = nil
+
+        // Step 0: Verify signed-in Google email on myaccount.google.com/email
+        try await cdp.navigate("https://myaccount.google.com/email")
+        let authOK = try await waitForSettledNonAuthPage(cdp, expectedHost: "myaccount.google.com", maxSeconds: 14)
+        if !authOK {
+            throw BrowserEngineError.sessionNeedsInteractiveLogin
+        }
+
+        if let liveEmail = try await pollSignedInEmail(cdp, maxSeconds: 6) {
+            detectedEmail = liveEmail
+        }
+
+        // Immediate duplicate account check (within ~2 seconds!)
+        if let em = detectedEmail, let existing = onCheckDuplicateEmail(em) {
+            return .duplicateDetected(email: em, existing: existing)
+        }
+
+        // Step 1: GCP Billing Credits
+        statusText = "后台静默同步 1/3：正在读取 GCP 赠金余额与到期日..."
+        shortMenuBarStatus = "同步 1/3"
+        let billingStart = detectedBillingId.map { "https://console.cloud.google.com/billing/\($0)/credits/all" }
+            ?? "https://console.cloud.google.com/billing"
+        try await cdp.navigate(billingStart)
+
+        if try await waitForSettledNonAuthPage(cdp, expectedHost: "console.cloud.google.com", maxSeconds: 18) {
+            let meta = try await pollConsoleMeta(cdp, maxSeconds: 15)
+            if let em = meta.email, !em.isEmpty, detectedEmail == nil {
+                detectedEmail = em
+                if let existing = onCheckDuplicateEmail(em) {
+                    return .duplicateDetected(email: em, existing: existing)
+                }
+            }
+            if let bid = meta.billingId, !bid.isEmpty {
+                detectedBillingId = bid
+            }
+            if let upg = meta.trialUpgraded {
+                detectedTrialUpgraded = upg
+            }
+
+            if let bid = detectedBillingId {
+                let href = (try? await cdp.evalString("location.href")) ?? ""
+                if !href.contains("/credits") {
+                    try await cdp.navigate("https://console.cloud.google.com/billing/\(bid)/credits/all")
+                    _ = try await waitForSettledNonAuthPage(cdp, expectedHost: "console.cloud.google.com", maxSeconds: 16)
+                }
+                let rawCredits = try await pollGCPCreditsTableText(cdp, maxSeconds: 16)
+                foundCredits = Parsers.parseGCPCreditsText(rawCredits)
+            }
+        }
+
+        // Step 2: Google Developer Program Benefits
+        statusText = "后台静默同步 2/3：正在检查月度 $100/$40/$10 赠金领取状态..."
+        shortMenuBarStatus = "同步 2/3"
+        try await cdp.navigate("https://me.developers.google.com/benefits")
+        if try await waitForSettledNonAuthPage(cdp, expectedHost: "developers.google.com", maxSeconds: 14) {
+            let benText = try await pollPageText(cdp, maxSeconds: 12) { txt in
+                txt.localizedCaseInsensitiveContains("Gen AI") ||
+                txt.localizedCaseInsensitiveContains("Monthly Google Skills") ||
+                txt.localizedCaseInsensitiveContains("No benefits")
+            }
+            if !benText.isEmpty {
+                let parsedBen = Parsers.parseBenefitsPage(benText)
+                benefitsAction = parsedBen.actionRequired
+                if let p = parsedBen.detectedPlan {
+                    detectedPlan = p
+                }
+            }
+        }
+
+        // Step 3: Google Flow AI Credits
+        statusText = "后台静默同步 3/3：正在读取 Google Flow 剩余积分..."
+        shortMenuBarStatus = "同步 3/3"
+        try await cdp.navigate("https://flow.google.com/")
+        if try await waitForSettledNonAuthPage(cdp, expectedHost: "google", maxSeconds: 14) {
+            let flowText = try await inspectFlowCreditsText(cdp, maxSeconds: 10)
+            if let fl = Parsers.parseFlowCreditsFromText(flowText) {
+                flowResult = fl
+            }
+            if detectedEmail == nil,
+               let em = Parsers.firstCapture(in: flowText, pattern: #"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b"#) {
+                detectedEmail = em
+            }
+        }
+
+        if let em = detectedEmail, let existing = onCheckDuplicateEmail(em) {
+            return .duplicateDetected(email: em, existing: existing)
+        }
+
+        var parts: [String] = []
+        if let em = detectedEmail { parts.append(em) }
+        parts.append("GCP 赠金 \(foundCredits.count) 笔")
+        if let fl = flowResult { parts.append("Flow \(Int(fl.0)) CR") }
+        if benefitsAction == true { parts.append("⚠️ 本月赠金待领") }
+        let summary = "同步完成：" + parts.joined(separator: " · ")
+
+        return .completed(WebSyncResult(
+            detectedEmail: detectedEmail,
+            detectedBillingId: detectedBillingId,
+            detectedPlan: detectedPlan,
+            detectedTrialUpgraded: detectedTrialUpgraded,
+            gcpCredits: foundCredits,
+            benefitsActionRequired: benefitsAction,
+            flowCredits: flowResult,
+            summaryMessage: summary
+        ))
+    }
+
+    // MARK: - Process & CDP Launch Helpers
+
+    private struct BrowserSession: Sendable {
+        let process: Process
+        let port: Int
+        let browserWSPath: String
+    }
+
+    private func cleanStaleProfileLocks(_ profileURL: URL) {
+        let fm = FileManager.default
+        for lockName in ["DevToolsActivePort", "SingletonLock", "SingletonCookie", "SingletonSocket"] {
+            try? fm.removeItem(at: profileURL.appendingPathComponent(lockName))
         }
     }
 
-    // MARK: - Private Session & DOM Inspection Helpers
+    private func launchBrowserProcess(
+        browserPath: String,
+        profileURL: URL,
+        headless: Bool,
+        initialURL: String
+    ) async throws -> BrowserSession {
+        let portFile = profileURL.appendingPathComponent("DevToolsActivePort")
+        try? FileManager.default.removeItem(at: portFile)
 
-    private func clearWebViewSession(_ wv: WKWebView) async {
-        let store = wv.configuration.websiteDataStore
-        let types = WKWebsiteDataStore.allWebsiteDataTypes()
-        await withCheckedContinuation { continuation in
-            store.removeData(ofTypes: types, modifiedSince: .distantPast) {
-                continuation.resume()
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: browserPath)
+        var args = [
+            "--user-data-dir=\(profileURL.path)",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--remote-debugging-port=0",
+            "--remote-allow-origins=http://127.0.0.1",
+            "--window-size=1100,820"
+        ]
+        if headless {
+            args.append("--headless=new")
+            args.append("--mute-audio")
+        } else {
+            args.append("--new-window")
+        }
+        args.append(initialURL)
+
+        proc.arguments = args
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+
+        do {
+            try proc.run()
+        } catch {
+            throw BrowserEngineError.launchFailed(error.localizedDescription)
+        }
+        self.activeProcess = proc
+
+        for _ in 0..<50 {
+            try Task.checkCancellation()
+            if let content = try? String(contentsOf: portFile, encoding: .utf8) {
+                let lines = content.components(separatedBy: .newlines).filter { !$0.isEmpty }
+                if lines.count >= 2, let port = Int(lines[0]) {
+                    return BrowserSession(process: proc, port: port, browserWSPath: lines[1])
+                }
+            }
+            if !proc.isRunning {
+                break
+            }
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+
+        terminateActiveBrowserImmediately()
+        throw BrowserEngineError.cdpPortTimeout
+    }
+
+    private nonisolated static func gracefullyCloseBrowser(_ session: BrowserSession) async {
+        guard session.process.isRunning else { return }
+        if let wsURL = URL(string: "ws://127.0.0.1:\(session.port)\(session.browserWSPath)") {
+            let ws = URLSession.shared.webSocketTask(with: wsURL)
+            ws.resume()
+            let closeMsg = #"{"id":9999,"method":"Browser.close","params":{}}"#
+            try? await ws.send(.string(closeMsg))
+            ws.cancel(with: .normalClosure, reason: nil)
+        }
+
+        for _ in 0..<15 {
+            if !session.process.isRunning { return }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+
+        if session.process.isRunning {
+            let pid = session.process.processIdentifier
+            session.process.terminate()
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            if session.process.isRunning {
+                kill(pid, SIGKILL)
             }
         }
     }
 
-    private func isGoogleAuthURL(_ urlStr: String) -> Bool {
+    private struct CDPTargetInfo {
+        let url: String
+        let wsURL: String
+    }
+
+    private func fetchCDPPages(port: Int) async -> [CDPTargetInfo]? {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/json/list"),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return nil
+        }
+        return arr.compactMap { item in
+            guard (item["type"] as? String) == "page",
+                  let u = item["url"] as? String,
+                  let ws = item["webSocketDebuggerUrl"] as? String else { return nil }
+            return CDPTargetInfo(url: u, wsURL: ws)
+        }
+    }
+
+    private func waitForFirstPageWebSocket(port: Int, maxSeconds: Int) async -> URL? {
+        for _ in 0..<(maxSeconds * 4) {
+            if let pages = await fetchCDPPages(port: port),
+               let first = pages.first,
+               let wsURL = URL(string: first.wsURL) {
+                return wsURL
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        return nil
+    }
+
+    private func fetchCleanUserAgent(port: Int) async -> String? {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/json/version"),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let ua = obj["User-Agent"] as? String else {
+            return nil
+        }
+        return ua.replacingOccurrences(of: "HeadlessChrome/", with: "Chrome/")
+    }
+
+    nonisolated static func isGoogleAuthURL(_ urlStr: String) -> Bool {
         let lower = urlStr.lowercased()
         return lower.contains("accounts.google.com") ||
                lower.contains("accounts.youtube.com") ||
@@ -377,47 +650,55 @@ final class AccountWebSyncController: NSObject, ObservableObject, WKNavigationDe
                lower.contains("gds.google.com")
     }
 
-    private func waitForNonLoginPage(_ wv: WKWebView, expectedHostSubstring: String, maxSeconds: Int) async -> Bool {
-        for _ in 0..<(maxSeconds * 2) {
-            if Task.isCancelled { return false }
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            let urlStr = wv.url?.absoluteString ?? ""
-            if urlStr.isEmpty || urlStr == "about:blank" { continue }
+    // MARK: - DOM Inspection Routines Over Headless CDP
 
-            if isGoogleAuthURL(urlStr) {
-                // Wait briefly in case automatic SSO redirect is in flight
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
-                let after = wv.url?.absoluteString ?? ""
-                if isGoogleAuthURL(after) || after.isEmpty {
+    private func waitForSettledNonAuthPage(_ cdp: CDPPageClient, expectedHost: String, maxSeconds: Int) async throws -> Bool {
+        for _ in 0..<(maxSeconds * 2) {
+            try Task.checkCancellation()
+            try await Task.sleep(nanoseconds: 500_000_000)
+            let stateJS = "JSON.stringify({ href: location.href || '', ready: document.readyState || '' })"
+            guard let raw = try? await cdp.evalString(stateJS),
+                  let d = raw.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: d) as? [String: String] else {
+                continue
+            }
+            let href = obj["href"] ?? ""
+            let ready = obj["ready"] ?? ""
+            if href.isEmpty || href == "about:blank" { continue }
+
+            if Self.isGoogleAuthURL(href) {
+                // Allow brief SSO cookie redirect before declaring logged-out
+                try await Task.sleep(nanoseconds: 2_200_000_000)
+                let after = (try? await cdp.evalString("location.href")) ?? ""
+                if Self.isGoogleAuthURL(after) || after.isEmpty {
                     return false
                 }
             }
 
-            if !wv.isLoading && urlStr.lowercased().contains(expectedHostSubstring.lowercased()) {
-                try? await Task.sleep(nanoseconds: 900_000_000)
-                let settled = wv.url?.absoluteString ?? ""
-                if !isGoogleAuthURL(settled) {
+            if (ready == "interactive" || ready == "complete") &&
+               href.lowercased().contains(expectedHost.lowercased()) {
+                try await Task.sleep(nanoseconds: 900_000_000)
+                let settled = (try? await cdp.evalString("location.href")) ?? ""
+                if !Self.isGoogleAuthURL(settled) {
                     return true
                 }
             }
         }
-        let finalURL = wv.url?.absoluteString ?? ""
-        return !finalURL.isEmpty &&
-               finalURL != "about:blank" &&
-               !isGoogleAuthURL(finalURL) &&
-               finalURL.lowercased().contains(expectedHostSubstring.lowercased())
+        let finalHref = (try? await cdp.evalString("location.href")) ?? ""
+        return !finalHref.isEmpty &&
+               finalHref != "about:blank" &&
+               !Self.isGoogleAuthURL(finalHref) &&
+               finalHref.lowercased().contains(expectedHost.lowercased())
     }
 
-    private func pollSignedInEmail(_ wv: WKWebView, maxSeconds: Int) async -> String? {
+    private func pollSignedInEmail(_ cdp: CDPPageClient, maxSeconds: Int) async throws -> String? {
         let js = """
         (() => {
           const emailRe = /\\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})\\b/;
-          // 1. Google WIZ_global_data authenticated primary email ("oPEP7c")
           const html = document.documentElement ? document.documentElement.innerHTML : '';
           const wiz = html.match(/"oPEP7c"\\s*:\\s*"([^"@]+@[^"]+)"/);
           if (wiz && wiz[1]) return wiz[1];
 
-          // 2. Account switcher aria-label or data-email (including open shadow roots)
           const roots = [document];
           document.querySelectorAll('*').forEach(el => { if (el.shadowRoot) roots.push(el.shadowRoot); });
           for (const r of roots) {
@@ -428,7 +709,6 @@ final class AccountWebSyncController: NSObject, ObservableObject, WKNavigationDe
             }
           }
 
-          // 3. On myaccount.google.com/email, visible main content displays primary Google Account email
           if (location.hostname.includes('myaccount.google.com')) {
             const mainEl = document.querySelector('main, [role="main"]') || document.body;
             if (mainEl) {
@@ -440,16 +720,16 @@ final class AccountWebSyncController: NSObject, ObservableObject, WKNavigationDe
         })()
         """
         for _ in 0..<maxSeconds {
-            if Task.isCancelled { return nil }
-            if let em = await evalString(wv, js: js), !em.isEmpty, em.contains("@") {
+            try Task.checkCancellation()
+            if let em = try? await cdp.evalString(js), !em.isEmpty, em.contains("@") {
                 return em.trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            try await Task.sleep(nanoseconds: 1_000_000_000)
         }
         return nil
     }
 
-    private func pollConsoleMeta(_ wv: WKWebView, maxSeconds: Int) async -> (email: String?, billingId: String?, trialUpgraded: Bool?) {
+    private func pollConsoleMeta(_ cdp: CDPPageClient, maxSeconds: Int) async throws -> (email: String?, billingId: String?, trialUpgraded: Bool?) {
         let js = """
         (() => {
           const roots = [document];
@@ -503,8 +783,8 @@ final class AccountWebSyncController: NSObject, ObservableObject, WKNavigationDe
         var lastUpgraded: Bool? = nil
 
         for _ in 0..<maxSeconds {
-            if Task.isCancelled { break }
-            if let raw = await evalString(wv, js: js),
+            try Task.checkCancellation()
+            if let raw = try? await cdp.evalString(js),
                let data = raw.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
                 if let em = obj["email"], !em.isEmpty { lastEmail = em }
@@ -516,12 +796,12 @@ final class AccountWebSyncController: NSObject, ObservableObject, WKNavigationDe
                     return (lastEmail, lastBid, lastUpgraded)
                 }
             }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            try await Task.sleep(nanoseconds: 1_000_000_000)
         }
         return (lastEmail, lastBid, lastUpgraded)
     }
 
-    private func pollGCPCreditsTableText(_ wv: WKWebView, maxSeconds: Int) async -> String {
+    private func pollGCPCreditsTableText(_ cdp: CDPPageClient, maxSeconds: Int) async throws -> String {
         let js = """
         (() => {
           const roots = [document];
@@ -544,8 +824,8 @@ final class AccountWebSyncController: NSObject, ObservableObject, WKNavigationDe
         """
         var latest = ""
         for _ in 0..<maxSeconds {
-            if Task.isCancelled { break }
-            if let txt = await evalString(wv, js: js) {
+            try Task.checkCancellation()
+            if let txt = try? await cdp.evalString(js) {
                 latest = txt
                 if txt.contains("---ROW---") || (
                     txt.contains("$") && (
@@ -561,12 +841,12 @@ final class AccountWebSyncController: NSObject, ObservableObject, WKNavigationDe
                     return txt
                 }
             }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            try await Task.sleep(nanoseconds: 1_000_000_000)
         }
         return latest
     }
 
-    private func inspectFlowCreditsText(_ wv: WKWebView, maxSeconds: Int) async -> String {
+    private func inspectFlowCreditsText(_ cdp: CDPPageClient, maxSeconds: Int) async throws -> String {
         let clickAccountJS = """
         (() => {
           const btns = Array.from(document.querySelectorAll('button, [role="button"]'));
@@ -588,125 +868,104 @@ final class AccountWebSyncController: NSObject, ObservableObject, WKNavigationDe
           return dlgTxt + '\\n' + bodyTxt;
         })()
         """
-        let closeDialogJS = """
-        (() => {
-          const dlg = document.querySelector('[role="dialog"]');
-          if (!dlg) return '';
-          const btns = Array.from(dlg.querySelectorAll('button'));
-          for (const b of btns) {
-            const l = (b.getAttribute('aria-label') || b.innerText || '').toLowerCase();
-            if (l.includes('close') || l.includes('关闭')) { b.click(); return 'closed'; }
-          }
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-          return 'esc';
-        })()
-        """
-
         var openedDialog = false
         var latest = ""
         for _ in 0..<maxSeconds {
-            if Task.isCancelled { break }
+            try Task.checkCancellation()
             if !openedDialog {
-                if let res = await evalString(wv, js: clickAccountJS), res == "clicked" {
+                if let res = try? await cdp.evalString(clickAccountJS), res == "clicked" {
                     openedDialog = true
-                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    try await Task.sleep(nanoseconds: 1_200_000_000)
                 }
             }
-            if let txt = await evalString(wv, js: readDialogAndBodyJS) {
+            if let txt = try? await cdp.evalString(readDialogAndBodyJS) {
                 latest = txt
                 if Parsers.parseFlowCreditsFromText(txt) != nil {
-                    if openedDialog { _ = await evalString(wv, js: closeDialogJS) }
                     return txt
                 }
             }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            try await Task.sleep(nanoseconds: 1_000_000_000)
         }
-        if openedDialog { _ = await evalString(wv, js: closeDialogJS) }
         return latest
     }
 
-    private func pollPageText(_ wv: WKWebView, maxSeconds: Int, predicate: (String) -> Bool) async -> String {
+    private func pollPageText(_ cdp: CDPPageClient, maxSeconds: Int, predicate: (String) -> Bool) async throws -> String {
         var latest = ""
         for _ in 0..<maxSeconds {
-            if Task.isCancelled { break }
-            if let txt = await evalString(wv, js: "document.body ? document.body.innerText : ''") {
+            try Task.checkCancellation()
+            if let txt = try? await cdp.evalString("document.body ? document.body.innerText : ''") {
                 latest = txt
                 if predicate(txt) { return txt }
             }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            try await Task.sleep(nanoseconds: 1_000_000_000)
         }
         return latest
     }
-
-    private func extractEmailFromRawText(_ text: String) -> String? {
-        Parsers.firstCapture(in: text, pattern: #"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b"#)
-    }
-
-    private func evalString(_ wv: WKWebView, js: String) async -> String? {
-        await withCheckedContinuation { continuation in
-            wv.evaluateJavaScript(js) { res, _ in
-                continuation.resume(returning: res as? String)
-            }
-        }
-    }
 }
 
-struct WebViewContainer: NSViewRepresentable {
-    let webView: WKWebView
-    func makeNSView(context: Context) -> WKWebView { webView }
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
-}
+// MARK: - Minimal Zero-Dependency Pure Swift Chrome DevTools Protocol Client
 
-struct WebSyncWindowView: View {
-    @ObservedObject var controller: AccountWebSyncController
-    let accountAlias: String
-    let webView: WKWebView
+private final class CDPPageClient: @unchecked Sendable {
+    private let ws: URLSessionWebSocketTask
+    private var nextId: Int = 1
 
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                if controller.isSyncing {
-                    ProgressView().controlSize(.small)
-                } else if controller.duplicateBannerText != nil {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                } else {
-                    Image(systemName: controller.needsUserLogin ? "person.badge.key.fill" : "checkmark.circle.fill")
-                        .foregroundStyle(controller.needsUserLogin ? .orange : .green)
-                }
+    init(wsURL: URL) {
+        let task = URLSession.shared.webSocketTask(with: wsURL)
+        task.maximumMessageSize = 16 * 1024 * 1024
+        task.resume()
+        self.ws = task
+    }
 
-                Text(controller.statusText)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(controller.duplicateBannerText != nil ? .red : .primary)
-                    .lineLimit(2)
+    func close() {
+        ws.cancel(with: .normalClosure, reason: nil)
+    }
 
-                Spacer()
+    @discardableResult
+    func call(_ method: String, params: [String: Any] = [:]) async throws -> [String: Any] {
+        let callId = nextId
+        nextId += 1
+        let payload: [String: Any] = ["id": callId, "method": method, "params": params]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        guard let str = String(data: data, encoding: .utf8) else { return [:] }
 
-                if controller.duplicateBannerText != nil {
-                    Button("🔄 清空重登其他账号") {
-                        controller.switchGoogleAccountAndRelogin()
+        return try await withThrowingTaskGroup(of: [String: Any].self) { group in
+            group.addTask { [ws] in
+                try await ws.send(.string(str))
+                while true {
+                    try Task.checkCancellation()
+                    let message = try await ws.receive()
+                    if case .string(let text) = message,
+                       let respData = text.data(using: .utf8),
+                       let obj = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
+                       let respId = obj["id"] as? Int,
+                       respId == callId {
+                        return obj
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.orange)
-                }
-
-                Button("⚡ 开始自动抓数") {
-                    controller.runAutoSyncPipeline()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(controller.isSyncing)
-
-                Button("关闭") {
-                    controller.closeWindow()
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.ultraThinMaterial)
-
-            Divider()
-
-            WebViewContainer(webView: webView)
+            group.addTask {
+                try await Task.sleep(nanoseconds: 15_000_000_000)
+                throw BrowserEngineError.cdpTimeout(method)
+            }
+            let first = try await group.next() ?? [:]
+            group.cancelAll()
+            return first
         }
+    }
+
+    func navigate(_ url: String) async throws {
+        _ = try await call("Page.navigate", params: ["url": url])
+    }
+
+    func evalString(_ expression: String) async throws -> String? {
+        let resp = try await call("Runtime.evaluate", params: [
+            "expression": expression,
+            "returnByValue": true
+        ])
+        if let res = (resp["result"] as? [String: Any])?["result"] as? [String: Any],
+           let val = res["value"] as? String {
+            return val
+        }
+        return nil
     }
 }

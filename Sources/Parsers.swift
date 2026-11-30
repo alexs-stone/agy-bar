@@ -244,10 +244,14 @@ enum Parsers {
     // MARK: - GCP Billing Credits Page Text Parser (Structured rows OR raw innerText)
 
     static func parseGCPCreditsText(_ rawText: String) -> [CreditBucket] {
-        let normalized = rawText.replacingOccurrences(of: "\r\n", with: "\n")
+        var normalized = rawText.replacingOccurrences(of: "\r\n", with: "\n")
+        let hasStructuredHeader = normalized.contains("---STRUCTURED-ROWS---")
+        if hasStructuredHeader {
+            normalized = normalized.replacingOccurrences(of: "---STRUCTURED-ROWS---", with: "")
+        }
 
         var blocks: [String] = []
-        if normalized.contains("---ROW---") {
+        if hasStructuredHeader || normalized.contains("---ROW---") {
             blocks = normalized
                 .components(separatedBy: "---ROW---")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -258,7 +262,7 @@ enum Parsers {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
 
-            let anchorPattern = #"(?i)(Welcome credit|Free\s+Trial|Google Developer Program|Gen AI & Cloud|Startup credit|Promotional credit)"#
+            let anchorPattern = #"(?i)(Welcome credit|Free\s+Trial|Google Developer Program|Gen AI & Cloud|Startup credit|Promotional credit|Google Cloud credit|CREDIT_TYPE_MONTHLY)|欢迎赠金|免费试用|促销赠金|开发者计划|赠金"#
             let creditIdLinePattern = #"(?i)^(FreeTrial:Credit-|[0-9a-f]{8}-[0-9a-f]{4}-)"#
 
             var current: [String] = []
@@ -266,7 +270,7 @@ enum Parsers {
                 let isCreditIdMetadata = line.range(of: creditIdLinePattern, options: .regularExpression) != nil
                 let isAnchor = !isCreditIdMetadata && (line.range(of: anchorPattern, options: .regularExpression) != nil)
                 let currentText = current.joined(separator: "\n")
-                let currentHasMoney = currentText.range(of: #"\$[0-9]"#, options: .regularExpression) != nil
+                let currentHasMoney = currentText.range(of: #"(?i)(?:US\$|\$|USD\s*)[0-9]"#, options: .regularExpression) != nil
                 let currentHasDates = !extractISODates(from: currentText).isEmpty
 
                 if isAnchor && !current.isEmpty && currentHasMoney && currentHasDates {
@@ -285,12 +289,12 @@ enum Parsers {
 
         var results: [CreditBucket] = []
         for (idx, block) in blocks.enumerated() {
-            // Skip explicitly expired / canceled historical rows in GCP Billing table
-            if block.range(of: #"(?i)\b(Expired|Canceled|Cancelled)\b"#, options: .regularExpression) != nil {
+            // Skip explicitly expired / canceled historical rows in GCP Billing table (EN + ZH)
+            if block.range(of: #"(?i)\b(Expired|Canceled|Cancelled)\b|已过期|已取消"#, options: .regularExpression) != nil {
                 continue
             }
 
-            let monies = allCaptures(in: block, pattern: #"\$([0-9,]+(?:\.[0-9]{1,2})?)"#)
+            let monies = allCaptures(in: block, pattern: #"(?:US\$|\$|USD\s*)([0-9,]+(?:\.[0-9]{1,2})?)"#)
                 .compactMap { Double($0.replacingOccurrences(of: ",", with: "")) }
             guard !monies.isEmpty else { continue }
 
@@ -301,7 +305,7 @@ enum Parsers {
             let dates = extractISODates(from: block)
             let expiresAt = dates.last ?? ""
 
-            let isTrial = block.range(of: #"(?i)(welcome credit|free\s*trial)"#, options: .regularExpression) != nil
+            let isTrial = block.range(of: #"(?i)(welcome credit|free\s*trial)|欢迎赠金|免费试用"#, options: .regularExpression) != nil
             let kind: CreditKind = isTrial ? .gcpFreeTrial : .gdpMonthlyCredit
             let label = isTrial
                 ? "GCP $300 新户试用赠金 (Welcome credit)"
@@ -391,6 +395,28 @@ enum Parsers {
 
         for iso in allCaptures(in: text, pattern: #"\b(20\d{2}-\d{2}-\d{2})\b"#) {
             dates.insert(iso)
+        }
+
+        // Slash dates like 2027/3/1 or 2027/03/01
+        if let slashRegex = try? NSRegularExpression(pattern: #"\b(20\d{2})/(\d{1,2})/(\d{1,2})\b"#) {
+            let ns = text as NSString
+            for m in slashRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges >= 4 {
+                let yr = ns.substring(with: m.range(at: 1))
+                let mm = Int(ns.substring(with: m.range(at: 2))) ?? 1
+                let dd = Int(ns.substring(with: m.range(at: 3))) ?? 1
+                dates.insert(String(format: "%@-%02d-%02d", yr, mm, dd))
+            }
+        }
+
+        // Chinese dates like 2027年3月1日 or 2027年03月01日
+        if let zhRegex = try? NSRegularExpression(pattern: #"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日"#) {
+            let ns = text as NSString
+            for m in zhRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges >= 4 {
+                let yr = ns.substring(with: m.range(at: 1))
+                let mm = Int(ns.substring(with: m.range(at: 2))) ?? 1
+                let dd = Int(ns.substring(with: m.range(at: 3))) ?? 1
+                dates.insert(String(format: "%@-%02d-%02d", yr, mm, dd))
+            }
         }
 
         let engPattern = #"(?i)\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2}),?\s+(20\d{2})\b"#

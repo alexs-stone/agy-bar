@@ -570,10 +570,22 @@ final class AccountWebSyncController: ObservableObject {
         var benefitsAction: Bool? = nil
         var flowResult: (Double, String)? = nil
 
+        var debugLines: [String] = [
+            "=== Agy Bar Sync Debug @ \(ISO8601DateFormatter().string(from: Date())) ===",
+            "accountAlias=\(account.alias) existingBillingId=\(account.billingAccountId)"
+        ]
+        defer {
+            let logURL = LocalStore.supportDir.appendingPathComponent("last_sync_debug.log")
+            let body = debugLines.joined(separator: "\n") + "\n"
+            try? FileManager.default.createDirectory(at: LocalStore.supportDir, withIntermediateDirectories: true)
+            try? body.data(using: .utf8)?.write(to: logURL, options: .atomic)
+        }
+
         // Step 0: Verify signed-in Google email on myaccount.google.com/email (rejecting /intro logged-out page!)
         try await cdp.navigate("https://myaccount.google.com/email")
         let authOK = try await waitForSettledNonAuthPage(cdp, expectedHost: "myaccount.google.com", maxSeconds: 14)
         let afterEmailHref = ((try? await cdp.evalString("location.href")) ?? "").lowercased()
+        debugLines.append("step0 url=\(afterEmailHref) authOK=\(authOK)")
         if !authOK || afterEmailHref.contains("/intro") {
             throw BrowserEngineError.sessionNeedsInteractiveLogin
         }
@@ -581,6 +593,7 @@ final class AccountWebSyncController: ObservableObject {
         if let liveEmail = try await pollSignedInEmail(cdp, maxSeconds: 6) {
             detectedEmail = liveEmail
         }
+        debugLines.append("step0 detectedEmail=\(detectedEmail ?? "nil")")
 
         // Immediate duplicate account check (within ~2 seconds!)
         if let em = detectedEmail, let existing = onCheckDuplicateEmail(em) {
@@ -590,36 +603,116 @@ final class AccountWebSyncController: ObservableObject {
             Self.markProfileAuthenticated(for: account.id, email: em)
         }
 
-        // Step 1: GCP Billing Credits
+        // Step 1: GCP Billing Discovery, Credits Table & Overview Card Fallback
         statusText = "后台静默同步 1/3：正在读取 GCP 赠金余额与到期日..."
         shortMenuBarStatus = "同步 1/3"
-        let billingStart = detectedBillingId.map { "https://console.cloud.google.com/billing/\($0)/credits/all" }
-            ?? "https://console.cloud.google.com/billing"
-        try await cdp.navigate(billingStart)
 
-        if try await waitForSettledNonAuthPage(cdp, expectedHost: "console.cloud.google.com", maxSeconds: 18) {
+        var candidateBillingIds: [String] = []
+        if let existingBid = detectedBillingId, !existingBid.isEmpty {
+            candidateBillingIds.append(existingBid)
+        }
+        var visitedBillingRoot = false
+
+        let billingStart = candidateBillingIds.first.map { "https://console.cloud.google.com/billing/\($0)/credits/all" }
+            ?? "https://console.cloud.google.com/billing"
+        if candidateBillingIds.isEmpty {
+            visitedBillingRoot = true
+        }
+
+        try await cdp.navigate(billingStart)
+        let billingSettled = try await waitForSettledNonAuthPage(
+            cdp,
+            expectedHost: "console.cloud.google.com",
+            expectedPathSubstring: candidateBillingIds.isEmpty ? nil : "/credits",
+            maxSeconds: 20
+        )
+        debugLines.append("step1 initialNav=\(billingStart) settled=\(billingSettled) href=\((try? await cdp.evalString("location.href")) ?? "")")
+
+        if billingSettled {
             let meta = try await pollConsoleMeta(cdp, maxSeconds: 15)
+            debugLines.append("step1 meta lang=\(meta.lang ?? "") email=\(meta.email ?? "") billingIds=\(meta.billingIds) trialUpgraded=\(String(describing: meta.trialUpgraded))")
+
             if let em = meta.email, !em.isEmpty, detectedEmail == nil {
                 detectedEmail = em
                 if let existing = onCheckDuplicateEmail(em) {
                     return .duplicateDetected(email: em, existing: existing)
                 }
             }
-            if let bid = meta.billingId, !bid.isEmpty {
-                detectedBillingId = bid
+            for bid in meta.billingIds where !candidateBillingIds.contains(bid) {
+                candidateBillingIds.append(bid)
             }
             if let upg = meta.trialUpgraded {
                 detectedTrialUpgraded = upg
             }
 
-            if let bid = detectedBillingId {
-                let href = (try? await cdp.evalString("location.href")) ?? ""
-                if !href.contains("/credits") {
-                    try await cdp.navigate("https://console.cloud.google.com/billing/\(bid)/credits/all")
-                    _ = try await waitForSettledNonAuthPage(cdp, expectedHost: "console.cloud.google.com", maxSeconds: 16)
+            // Try candidate billing IDs (up to 3) until credits are found
+            var checkedIds = Set<String>()
+            var idx = 0
+            while idx < candidateBillingIds.count && checkedIds.count < 3 && foundCredits.isEmpty {
+                let bid = candidateBillingIds[idx]
+                idx += 1
+                guard !checkedIds.contains(bid) else { continue }
+                checkedIds.insert(bid)
+
+                let creditsURL = "https://console.cloud.google.com/billing/\(bid)/credits/all"
+                let curHref = (try? await cdp.evalString("location.href")) ?? ""
+                if !curHref.contains(bid) || !curHref.contains("/credits") {
+                    try await cdp.navigate(creditsURL)
+                    _ = try await waitForSettledNonAuthPage(
+                        cdp,
+                        expectedHost: "console.cloud.google.com",
+                        expectedPathSubstring: "/credits",
+                        maxSeconds: 20
+                    )
                 }
-                let rawCredits = try await pollGCPCreditsTableText(cdp, maxSeconds: 16)
-                foundCredits = Parsers.parseGCPCreditsText(rawCredits)
+
+                let rawCredits = try await pollGCPCreditsTableText(cdp, maxSeconds: 22)
+                let parsed = Parsers.parseGCPCreditsText(rawCredits)
+                debugLines.append("step1 bid=\(bid) /credits/all href=\((try? await cdp.evalString("location.href")) ?? "") rawLen=\(rawCredits.count) parsedCount=\(parsed.count)")
+                debugLines.append("--- rawCredits (\(bid)) ---\n\(String(rawCredits.prefix(2000)))")
+
+                if !parsed.isEmpty {
+                    detectedBillingId = bid
+                    foundCredits = parsed
+                    break
+                }
+
+                // Overview card fallback on /billing/{bid}
+                let overviewURL = "https://console.cloud.google.com/billing/\(bid)"
+                try await cdp.navigate(overviewURL)
+                if try await waitForSettledNonAuthPage(
+                    cdp,
+                    expectedHost: "console.cloud.google.com",
+                    expectedPathSubstring: bid,
+                    maxSeconds: 14
+                ) {
+                    let overviewText = try await pollOverviewTrialText(cdp, maxSeconds: 10)
+                    let overviewParsed = Parsers.parseGCPCreditsText(overviewText)
+                    debugLines.append("step1 bid=\(bid) overview rawLen=\(overviewText.count) parsedCount=\(overviewParsed.count)")
+                    if !overviewParsed.isEmpty {
+                        detectedBillingId = bid
+                        foundCredits = overviewParsed
+                        break
+                    }
+                }
+
+                // If existing/first billing ID yielded 0 credits and we started straight on /credits/all,
+                // inspect /billing root to discover any other billing accounts owned by this user!
+                if idx == candidateBillingIds.count && !visitedBillingRoot && foundCredits.isEmpty {
+                    visitedBillingRoot = true
+                    try await cdp.navigate("https://console.cloud.google.com/billing")
+                    if try await waitForSettledNonAuthPage(cdp, expectedHost: "console.cloud.google.com", maxSeconds: 16) {
+                        let rootMeta = try await pollConsoleMeta(cdp, maxSeconds: 12)
+                        debugLines.append("step1 billingRoot fallback ids=\(rootMeta.billingIds)")
+                        for extraBid in rootMeta.billingIds where !candidateBillingIds.contains(extraBid) {
+                            candidateBillingIds.append(extraBid)
+                        }
+                    }
+                }
+            }
+
+            if detectedBillingId == nil {
+                detectedBillingId = candidateBillingIds.first
             }
         }
 
@@ -656,6 +749,9 @@ final class AccountWebSyncController: ObservableObject {
                 detectedEmail = em
             }
         }
+
+        debugLines.append("step2 benefitsAction=\(String(describing: benefitsAction)) detectedPlan=\(detectedPlan ?? "nil")")
+        debugLines.append("step3 flow=\(flowResult.map { "\($0.0) reset=\($0.1)" } ?? "nil") finalBillingId=\(detectedBillingId ?? "nil") finalCredits=\(foundCredits.count)")
 
         if let em = detectedEmail, let existing = onCheckDuplicateEmail(em) {
             return .duplicateDetected(email: em, existing: existing)
@@ -870,7 +966,12 @@ final class AccountWebSyncController: ObservableObject {
 
     // MARK: - DOM Inspection Routines Over Headless CDP
 
-    private func waitForSettledNonAuthPage(_ cdp: CDPPageClient, expectedHost: String, maxSeconds: Int) async throws -> Bool {
+    private func waitForSettledNonAuthPage(
+        _ cdp: CDPPageClient,
+        expectedHost: String,
+        expectedPathSubstring: String? = nil,
+        maxSeconds: Int
+    ) async throws -> Bool {
         for _ in 0..<(maxSeconds * 2) {
             try Task.checkCancellation()
             try await Task.sleep(nanoseconds: 500_000_000)
@@ -893,20 +994,24 @@ final class AccountWebSyncController: ObservableObject {
                 }
             }
 
-            if (ready == "interactive" || ready == "complete") &&
-               href.lowercased().contains(expectedHost.lowercased()) {
+            let matchesHost = href.lowercased().contains(expectedHost.lowercased())
+            let matchesPath = expectedPathSubstring.map { href.lowercased().contains($0.lowercased()) } ?? true
+            if (ready == "interactive" || ready == "complete") && matchesHost && matchesPath {
                 try await Task.sleep(nanoseconds: 900_000_000)
                 let settled = (try? await cdp.evalString("location.href")) ?? ""
-                if !Self.isGoogleAuthURL(settled) {
+                let settledPathOK = expectedPathSubstring.map { settled.lowercased().contains($0.lowercased()) } ?? true
+                if !Self.isGoogleAuthURL(settled) && settledPathOK {
                     return true
                 }
             }
         }
         let finalHref = (try? await cdp.evalString("location.href")) ?? ""
+        let finalPathOK = expectedPathSubstring.map { finalHref.lowercased().contains($0.lowercased()) } ?? true
         return !finalHref.isEmpty &&
                finalHref != "about:blank" &&
                !Self.isGoogleAuthURL(finalHref) &&
-               finalHref.lowercased().contains(expectedHost.lowercased())
+               finalHref.lowercased().contains(expectedHost.lowercased()) &&
+               finalPathOK
     }
 
     private func pollSignedInEmail(_ cdp: CDPPageClient, maxSeconds: Int) async throws -> String? {
@@ -947,32 +1052,38 @@ final class AccountWebSyncController: ObservableObject {
         return nil
     }
 
-    private func pollConsoleMeta(_ cdp: CDPPageClient, maxSeconds: Int) async throws -> (email: String?, billingId: String?, trialUpgraded: Bool?) {
+    private func pollConsoleMeta(_ cdp: CDPPageClient, maxSeconds: Int) async throws -> (email: String?, billingIds: [String], trialUpgraded: Bool?, lang: String?) {
         let js = """
         (() => {
           const roots = [document];
           document.querySelectorAll('*').forEach(el => { if (el.shadowRoot) roots.push(el.shadowRoot); });
 
           const href = location.href || '';
-          const idRe = /\\b([A-Z0-9]{6}-[A-Z0-9]{6}-[A-Z0-9]{6})\\b/;
-          let billingId = '';
-          const mUrl = href.match(/\\/billing\\/([A-Z0-9]{6}-[A-Z0-9]{6}-[A-Z0-9]{6})/);
-          if (mUrl) billingId = mUrl[1];
+          const seen = new Set();
+          const billingIds = [];
+          const pushId = (id) => {
+            if (!id) return;
+            const norm = id.toUpperCase();
+            if (!seen.has(norm) && billingIds.length < 6) {
+              seen.add(norm);
+              billingIds.push(norm);
+            }
+          };
 
-          if (!billingId) {
-            for (const r of roots) {
-              for (const a of r.querySelectorAll('a[href*="/billing/"]')) {
-                const m = (a.getAttribute('href') || '').match(/\\/billing\\/([A-Z0-9]{6}-[A-Z0-9]{6}-[A-Z0-9]{6})/);
-                if (m) { billingId = m[1]; break; }
-              }
-              if (billingId) break;
+          const mUrl = href.match(/\\/billing\\/([A-Z0-9]{6}-[A-Z0-9]{6}-[A-Z0-9]{6})/i);
+          if (mUrl) pushId(mUrl[1]);
+
+          for (const r of roots) {
+            for (const a of r.querySelectorAll('a[href*="/billing/"]')) {
+              const m = (a.getAttribute('href') || '').match(/\\/billing\\/([A-Z0-9]{6}-[A-Z0-9]{6}-[A-Z0-9]{6})/i);
+              if (m) pushId(m[1]);
             }
           }
 
           const bodyText = document.body ? document.body.innerText : '';
-          if (!billingId) {
-            const mTxt = bodyText.match(idRe);
-            if (mTxt) billingId = mTxt[1];
+          const idGlobalRe = /\\b([A-Z0-9]{6}-[A-Z0-9]{6}-[A-Z0-9]{6})\\b/g;
+          for (const m of bodyText.matchAll(idGlobalRe)) {
+            pushId(m[1]);
           }
 
           let email = '';
@@ -985,38 +1096,43 @@ final class AccountWebSyncController: ObservableObject {
             if (email) break;
           }
 
-          const noBilling = /No billing accounts|Create account|Start free|Try for free|还没有结算账号/i.test(bodyText);
+          const noBilling = /No billing accounts|Create account|Start free|Try for free|还没有结算账号|没有结算账号/i.test(bodyText);
           let trialState = '';
-          if (/You are not billed during your Free Trial|Free Trial status/i.test(bodyText)) {
+          if (/You are not billed during your Free Trial|Free Trial status|免费试用期间/i.test(bodyText)) {
             trialState = 'trial';
-          } else if (billingId && /Account type\\s*Paid|Paid account/i.test(bodyText)) {
+          } else if (billingIds.length > 0 && /Account type\\s*Paid|Paid account|付费账号/i.test(bodyText)) {
             trialState = 'paid';
           }
 
-          return JSON.stringify({ email, billingId, noBilling: noBilling ? '1' : '0', trialState });
+          const lang = document.documentElement ? (document.documentElement.lang || '') : '';
+          return JSON.stringify({ email, billingIds, noBilling: noBilling ? '1' : '0', trialState, lang });
         })()
         """
         var lastEmail: String? = nil
-        var lastBid: String? = nil
+        var lastBids: [String] = []
         var lastUpgraded: Bool? = nil
+        var lastLang: String? = nil
 
         for _ in 0..<maxSeconds {
             try Task.checkCancellation()
             if let raw = try? await cdp.evalString(js),
                let data = raw.data(using: .utf8),
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
-                if let em = obj["email"], !em.isEmpty { lastEmail = em }
-                if let bid = obj["billingId"], !bid.isEmpty { lastBid = bid }
-                if obj["trialState"] == "trial" { lastUpgraded = false }
-                if obj["trialState"] == "paid" { lastUpgraded = true }
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let em = obj["email"] as? String, !em.isEmpty { lastEmail = em }
+                if let bids = obj["billingIds"] as? [String], !bids.isEmpty { lastBids = bids }
+                if let ts = obj["trialState"] as? String {
+                    if ts == "trial" { lastUpgraded = false }
+                    if ts == "paid" { lastUpgraded = true }
+                }
+                if let lg = obj["lang"] as? String, !lg.isEmpty { lastLang = lg }
 
-                if lastBid != nil || obj["noBilling"] == "1" {
-                    return (lastEmail, lastBid, lastUpgraded)
+                if !lastBids.isEmpty || (obj["noBilling"] as? String) == "1" {
+                    return (lastEmail, lastBids, lastUpgraded, lastLang)
                 }
             }
             try await Task.sleep(nanoseconds: 1_000_000_000)
         }
-        return (lastEmail, lastBid, lastUpgraded)
+        return (lastEmail, lastBids, lastUpgraded, lastLang)
     }
 
     private func pollGCPCreditsTableText(_ cdp: CDPPageClient, maxSeconds: Int) async throws -> String {
@@ -1027,41 +1143,56 @@ final class AccountWebSyncController: ObservableObject {
 
           const rows = [];
           for (const r of roots) {
-            for (const tr of r.querySelectorAll('tbody tr, [role="row"]')) {
+            for (const tr of r.querySelectorAll('cfc-table tr, tbody tr, [role="row"]')) {
+              if (tr.closest('thead') || tr.querySelector('[role="columnheader"]')) continue;
+              const thCount = tr.querySelectorAll('th').length;
+              const tdCount = tr.querySelectorAll('td, [role="gridcell"], [role="cell"]').length;
+              if (thCount > 1 && tdCount === 0) continue;
+
               const txt = (tr.innerText || '').trim();
-              if (txt.includes('$') && !tr.querySelector('th, [role="columnheader"]')) {
+              if (/(\\$|USD)/i.test(txt)) {
                 rows.push(txt);
               }
             }
           }
           if (rows.length > 0) {
-            return rows.join('\\n---ROW---\\n');
+            return '---STRUCTURED-ROWS---\\n' + rows.join('\\n---ROW---\\n');
           }
           return document.body ? document.body.innerText : '';
         })()
         """
+        let keywords = [
+            "Welcome credit", "Free Trial", "Developer Program", "CREDIT_TYPE",
+            "Promotional", "Google Cloud", "欢迎赠金", "免费试用", "赠金", "可用"
+        ]
+        let emptyMarkers = ["No credits", "没有赠金", "暂无赠金", "0 – 0 of 0"]
         var latest = ""
         for _ in 0..<maxSeconds {
             try Task.checkCancellation()
             if let txt = try? await cdp.evalString(js) {
                 latest = txt
-                if txt.contains("---ROW---") || (
-                    txt.contains("$") && (
-                        txt.localizedCaseInsensitiveContains("Welcome credit") ||
-                        txt.localizedCaseInsensitiveContains("Developer Program") ||
-                        txt.localizedCaseInsensitiveContains("CREDIT_TYPE") ||
-                        txt.localizedCaseInsensitiveContains("Promotional")
-                    )
-                ) {
+                if txt.contains("---STRUCTURED-ROWS---") {
                     return txt
                 }
-                if txt.localizedCaseInsensitiveContains("No credits") || txt.contains("0 – 0 of 0") {
+                if (txt.contains("$") || txt.localizedCaseInsensitiveContains("USD")) &&
+                   keywords.contains(where: { txt.localizedCaseInsensitiveContains($0) }) {
+                    return txt
+                }
+                if emptyMarkers.contains(where: { txt.localizedCaseInsensitiveContains($0) }) {
                     return txt
                 }
             }
             try await Task.sleep(nanoseconds: 1_000_000_000)
         }
         return latest
+    }
+
+    private func pollOverviewTrialText(_ cdp: CDPPageClient, maxSeconds: Int) async throws -> String {
+        let markers = ["Welcome credit", "Free Trial", "免费试用", "欢迎赠金", "Out of $"]
+        return try await pollPageText(cdp, maxSeconds: maxSeconds) { txt in
+            (txt.contains("$") || txt.localizedCaseInsensitiveContains("USD")) &&
+            markers.contains(where: { txt.localizedCaseInsensitiveContains($0) })
+        }
     }
 
     private func inspectFlowCreditsText(_ cdp: CDPPageClient, maxSeconds: Int) async throws -> String {

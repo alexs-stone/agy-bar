@@ -184,6 +184,30 @@ struct ParsersTestRunner {
             "Should omit unknown generic plan suffix"
         )
 
-        print("ALL 10 NATIVE SWIFT TEST SUITES PASSED!")
+        // 11. Test single structured row parsing (regression for 1-row missing ---ROW--- separator)
+        let singleRowText = """
+        ---STRUCTURED-ROWS---
+        Welcome credit · Available · 82% · $246.50 · $300.00 · November 10, 2026 · February 8, 2027
+        """
+        let singleParsed = Parsers.parseGCPCreditsText(singleRowText)
+        assertEqual(singleParsed.count, 1, "Single structured row must parse cleanly")
+        assertEqual(singleParsed[0].kind, .gcpFreeTrial, "Single row should classify as gcpFreeTrial")
+        assertEqual(singleParsed[0].remaining, 246.50, "Single row remaining USD")
+        assertEqual(singleParsed[0].total, 300.0, "Single row total USD")
+        assertEqual(singleParsed[0].expiresAt, "2027-02-08", "Single row expiry ISO date")
+
+        // 12. Test Chinese GCP Console row & US$ + YYYY年M月D日 date parsing
+        let chineseRowText = """
+        ---STRUCTURED-ROWS---
+        欢迎赠金 · 可用 · 80% · US$240.00 · US$300.00 · 2026年11月10日 · 2027年2月8日
+        """
+        let zhParsed = Parsers.parseGCPCreditsText(chineseRowText)
+        assertEqual(zhParsed.count, 1, "Chinese GCP credit row must parse cleanly")
+        assertEqual(zhParsed[0].kind, .gcpFreeTrial, "Chinese row should classify as gcpFreeTrial")
+        assertEqual(zhParsed[0].remaining, 240.0, "Chinese row remaining USD")
+        assertEqual(zhParsed[0].total, 300.0, "Chinese row total USD")
+        assertEqual(zhParsed[0].expiresAt, "2027-02-08", "Chinese row expiry ISO date")
+
+        print("ALL 12 NATIVE SWIFT TEST SUITES PASSED!")
     }
 }

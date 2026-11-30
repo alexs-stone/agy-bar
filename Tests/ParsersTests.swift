@@ -138,6 +138,30 @@ struct ParsersTestRunner {
         let dedupTotal = Parsers.computeMenuBarTotalVPSUSD(for: [acc1, acc2Dup], now: fixedNow)
         assertEqual(dedupTotal, 400.0, "Menu bar total USD must deduplicate identical billing account")
 
-        print("ALL 8 NATIVE SWIFT TEST SUITES PASSED!")
+        // 9. Regression test: Phase 1 interactive login args MUST have zero debugging/automation flags
+        let loginArgs = BrowserLaunchArgs.interactiveLogin(
+            profilePath: "/tmp/demo-profile",
+            initialURL: "https://console.cloud.google.com/billing"
+        )
+        assertTrue(loginArgs.contains("--user-data-dir=/tmp/demo-profile"), "Interactive login must use isolated profile")
+        let forbiddenPrefixes = [
+            "--remote-debugging-port",
+            "--remote-debugging-pipe",
+            "--remote-allow-origins",
+            "--enable-automation",
+            "--headless"
+        ]
+        for flag in forbiddenPrefixes {
+            assertTrue(!loginArgs.contains(where: { $0.hasPrefix(flag) }), "Interactive login must NOT include \(flag)")
+        }
+
+        let headlessArgs = BrowserLaunchArgs.headlessCDP(
+            profilePath: "/tmp/demo-profile",
+            initialURL: "about:blank"
+        )
+        assertTrue(headlessArgs.contains("--headless=new"), "Phase 2 sync must run headless")
+        assertTrue(headlessArgs.contains("--remote-debugging-port=0"), "Phase 2 sync must enable ephemeral CDP port")
+
+        print("ALL 9 NATIVE SWIFT TEST SUITES PASSED!")
     }
 }

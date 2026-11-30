@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import SwiftUI
 
 struct WebSyncResult {
     var detectedEmail: String?
@@ -42,9 +43,89 @@ enum BrowserEngineError: LocalizedError {
     }
 }
 
+@MainActor
+private final class LoginGuidePanelController {
+    private var panel: NSPanel?
+
+    func show(browserName: String, onConfirm: @escaping () -> Void, onCancel: @escaping () -> Void) {
+        close()
+
+        let view = LoginGuideHUDView(
+            browserName: browserName,
+            onConfirm: onConfirm,
+            onCancel: onCancel
+        )
+        let hosting = NSHostingView(rootView: view)
+
+        let p = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 380, height: 156),
+            styleMask: [.titled, .nonactivatingPanel, .utilityWindow],
+            backing: .buffered,
+            defer: false
+        )
+        p.title = "Google Credits Bar — 安全登录引导"
+        p.level = .floating
+        p.isFloatingPanel = true
+        p.becomesKeyOnlyIfNeeded = true
+        p.hidesOnDeactivate = false
+        p.isReleasedWhenClosed = false
+        p.contentView = hosting
+
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
+            let vf = screen.visibleFrame
+            let x = vf.maxX - 380 - 20
+            let y = vf.maxY - 156 - 20
+            p.setFrameOrigin(NSPoint(x: x, y: y))
+        } else {
+            p.center()
+        }
+
+        p.orderFrontRegardless()
+        self.panel = p
+    }
+
+    func close() {
+        panel?.close()
+        panel = nil
+    }
+}
+
+private struct LoginGuideHUDView: View {
+    let browserName: String
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("请在打开的 \(browserName) 纯净窗口完成 Google 登录（无调试端口，支持 Passkey/两步验证）。登录看到 Google Cloud 页面后，点下方按钮立即同步。")
+                .font(.system(size: 12))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 8) {
+                Button("取消") {
+                    onCancel()
+                }
+                .keyboardShortcut(.escape, modifiers: [])
+
+                Spacer()
+
+                Button("✅ 我已登录，关闭窗口并同步") {
+                    onConfirm()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(14)
+        .frame(width: 380, height: 156)
+    }
+}
+
 /// Drives a genuine system Chromium browser (Chrome / Brave / Edge / Arc) using a per-account
 /// isolated `--user-data-dir` inside `~/Library/Application Support/GoogleCreditsBar/browser-profiles/<uuid>`.
-/// - First login opens a real browser window (100% Passkey / 2FA compatible, never triggers Google's embedded WebView block, never touches personal browser cookies).
+/// - First login opens a pure system browser window with ZERO debugging/automation flags (100% Passkey / 2FA compatible, never triggers Google's "This browser or app may not be secure" block, never touches personal browser cookies).
 /// - All subsequent syncs run silently in `--headless=new` background mode without popping any window or asking to re-login.
 @MainActor
 final class AccountWebSyncController: ObservableObject {
@@ -53,6 +134,7 @@ final class AccountWebSyncController: ObservableObject {
     @Published var isSyncing: Bool = false
 
     private var syncTask: Task<Void, Never>?
+    private var loginPanel: LoginGuidePanelController?
     private nonisolated(unsafe) var activeProcess: Process?
 
     static var profilesRootDir: URL {
@@ -114,6 +196,8 @@ final class AccountWebSyncController: ObservableObject {
     func cancelActiveSync() {
         syncTask?.cancel()
         syncTask = nil
+        loginPanel?.close()
+        loginPanel = nil
         terminateActiveBrowserImmediately()
         isSyncing = false
         shortMenuBarStatus = nil
@@ -223,12 +307,13 @@ final class AccountWebSyncController: ObservableObject {
 
                 if Task.isCancelled { return }
 
-                // First-time or expired session: open genuine system browser window once (no WebSocket attached during login!)
+                // First-time or expired session: launch a PURE system browser window (zero debugging flags!)
                 if needInteractive {
-                    statusText = "🔐 请在刚弹出的 \(browser.name) 独立窗口登录 Google（登录成功后会自动关窗并转后台抓数，以后无需再登）"
+                    statusText = "🔐 请在弹出的 \(browser.name) 纯净窗口登录 Google，完成后点浮动条「我已登录」"
                     shortMenuBarStatus = "待登录..."
 
                     try await runInteractiveBrowserLogin(
+                        browserName: browser.name,
                         browserPath: browser.path,
                         profileURL: profileURL
                     )
@@ -237,12 +322,21 @@ final class AccountWebSyncController: ObservableObject {
                 if Task.isCancelled { return }
 
                 // Now cookies are persisted cleanly on disk — run silent headless sync!
-                let outcome = try await runHeadlessScrapeSession(
-                    browserPath: browser.path,
-                    profileURL: profileURL,
-                    account: account,
-                    onCheckDuplicateEmail: onCheckDuplicateEmail
-                )
+                let outcome: ScrapeOutcome
+                do {
+                    outcome = try await runHeadlessScrapeSession(
+                        browserPath: browser.path,
+                        profileURL: profileURL,
+                        account: account,
+                        onCheckDuplicateEmail: onCheckDuplicateEmail
+                    )
+                } catch BrowserEngineError.sessionNeedsInteractiveLogin {
+                    let msg = "尚未检测到 Google 登录态，请在浏览器完成登录看到 Google Cloud 页面后再点「我已登录」"
+                    statusText = "⚠️ \(msg)"
+                    onLoginCancelledForNewAccount()
+                    onError(msg)
+                    return
+                }
 
                 switch outcome {
                 case .completed(let res):
@@ -312,60 +406,106 @@ final class AccountWebSyncController: ObservableObject {
         }
     }
 
-    // MARK: - Phase 1: Genuine System Browser Interactive Login (Zero Page WebSocket Attached)
+    // MARK: - Phase 1: Pure System Browser Interactive Login (ZERO Debugging/Automation Flags)
 
-    private func runInteractiveBrowserLogin(browserPath: String, profileURL: URL) async throws {
+    private enum InteractiveLoginOutcome {
+        case confirmed
+        case browserExited
+        case cancelled
+        case timedOut
+    }
+
+    private func runInteractiveBrowserLogin(
+        browserName: String,
+        browserPath: String,
+        profileURL: URL
+    ) async throws {
         cleanStaleProfileLocks(profileURL)
-        // Start directly on accounts.google.com with continue -> console.cloud.google.com/billing.
-        // Unlike myaccount.google.com (which serves an unauthenticated /intro page), console.cloud.google.com
-        // NEVER loads until Google Sign-In + 2FA/Passkey genuinely issue SID / __Secure-1PSID cookies!
-        let loginEntryURL = "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fconsole.cloud.google.com%2Fbilling"
-        let session = try await launchBrowserProcess(
-            browserPath: browserPath,
-            profileURL: profileURL,
-            headless: false,
-            initialURL: loginEntryURL
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: browserPath)
+        proc.arguments = BrowserLaunchArgs.interactiveLogin(
+            profilePath: profileURL.path,
+            initialURL: "https://console.cloud.google.com/billing"
         )
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+
+        do {
+            try proc.run()
+        } catch {
+            throw BrowserEngineError.launchFailed(error.localizedDescription)
+        }
+        self.activeProcess = proc
+
+        // Watchdog for browser manual quit (e.g. Cmd+Q) and 5-minute timeout
+        var watchTask: Task<Void, Never>? = nil
+        let panel = LoginGuidePanelController()
+        self.loginPanel = panel
 
         defer {
-            Task.detached { [session] in
-                await Self.gracefullyCloseBrowser(session)
+            watchTask?.cancel()
+            panel.close()
+            if self.loginPanel === panel {
+                self.loginPanel = nil
             }
         }
 
-        // Require BOTH:
-        // 1) Page URL stably landed on https://console.cloud.google.com/... for >= 2 consecutive checks
-        // 2) Authenticated Google SID / __Secure-1PSID cookie verified in the browser cookie jar
-        var consecutiveConsoleTicks = 0
-        let maxTicks = 300 // 5 minutes max for password + Passkey / 2FA
-        for tick in 0..<maxTicks {
-            try Task.checkCancellation()
-            if !session.process.isRunning {
-                throw BrowserEngineError.loginCancelledByUser
+        let outcome: InteractiveLoginOutcome = await withCheckedContinuation { continuation in
+            var resumed = false
+            @MainActor func finishOnce(_ value: InteractiveLoginOutcome) {
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(returning: value)
             }
-            if tick >= 2, let pages = await fetchCDPPages(port: session.port) {
-                let onCloudConsole = pages.contains { page in
-                    let u = page.url.lowercased()
-                    return u.hasPrefix("https://console.cloud.google.com/") &&
-                           !Self.isGoogleAuthURL(u)
-                }
-                if onCloudConsole {
-                    consecutiveConsoleTicks += 1
-                    if consecutiveConsoleTicks >= 2,
-                       await hasAuthenticatedGoogleCookies(port: session.port, browserWSPath: session.browserWSPath) {
-                        // Let post-login cookies finish writing to SQLite before closing window
-                        try? await Task.sleep(nanoseconds: 1_500_000_000)
-                        await Self.gracefullyCloseBrowser(session)
-                        self.activeProcess = nil
+
+            panel.show(
+                browserName: browserName,
+                onConfirm: { finishOnce(.confirmed) },
+                onCancel: { finishOnce(.cancelled) }
+            )
+
+            watchTask = Task { @MainActor in
+                // Poll every 0.5s up to 5 minutes (600 ticks)
+                for _ in 0..<600 {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    if Task.isCancelled {
+                        finishOnce(.cancelled)
                         return
                     }
-                } else {
-                    consecutiveConsoleTicks = 0
+                    if !proc.isRunning {
+                        finishOnce(.browserExited)
+                        return
+                    }
                 }
+                finishOnce(.timedOut)
             }
-            try await Task.sleep(nanoseconds: 1_000_000_000)
         }
-        throw BrowserEngineError.loginTimedOut
+
+        watchTask?.cancel()
+        panel.close()
+        self.loginPanel = nil
+
+        switch outcome {
+        case .confirmed:
+            await Self.gracefullyQuitProcess(proc)
+            self.activeProcess = nil
+            // Allow Chromium SQLite WAL flush before opening headless profile
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            return
+        case .browserExited:
+            self.activeProcess = nil
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            return
+        case .cancelled:
+            await Self.gracefullyQuitProcess(proc)
+            self.activeProcess = nil
+            throw BrowserEngineError.loginCancelledByUser
+        case .timedOut:
+            await Self.gracefullyQuitProcess(proc)
+            self.activeProcess = nil
+            throw BrowserEngineError.loginTimedOut
+        }
     }
 
     // MARK: - Phase 2: Silent Headless Background Sync Over Localhost CDP
@@ -385,10 +525,9 @@ final class AccountWebSyncController: ObservableObject {
         shortMenuBarStatus = "同步 0/3"
 
         cleanStaleProfileLocks(profileURL)
-        let session = try await launchBrowserProcess(
+        let session = try await launchHeadlessCDPProcess(
             browserPath: browserPath,
             profileURL: profileURL,
-            headless: true,
             initialURL: "about:blank"
         )
 
@@ -559,10 +698,9 @@ final class AccountWebSyncController: ObservableObject {
         }
     }
 
-    private func launchBrowserProcess(
+    private func launchHeadlessCDPProcess(
         browserPath: String,
         profileURL: URL,
-        headless: Bool,
         initialURL: String
     ) async throws -> BrowserSession {
         let portFile = profileURL.appendingPathComponent("DevToolsActivePort")
@@ -570,23 +708,10 @@ final class AccountWebSyncController: ObservableObject {
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: browserPath)
-        var args = [
-            "--user-data-dir=\(profileURL.path)",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--remote-debugging-port=0",
-            "--remote-allow-origins=http://127.0.0.1",
-            "--window-size=1100,820"
-        ]
-        if headless {
-            args.append("--headless=new")
-            args.append("--mute-audio")
-        } else {
-            args.append("--new-window")
-        }
-        args.append(initialURL)
-
-        proc.arguments = args
+        proc.arguments = BrowserLaunchArgs.headlessCDP(
+            profilePath: profileURL.path,
+            initialURL: initialURL
+        )
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
 
@@ -613,6 +738,30 @@ final class AccountWebSyncController: ObservableObject {
 
         terminateActiveBrowserImmediately()
         throw BrowserEngineError.cdpPortTimeout
+    }
+
+    private static func gracefullyQuitProcess(_ proc: Process) async {
+        guard proc.isRunning else { return }
+        let pid = proc.processIdentifier
+        if let app = NSRunningApplication(processIdentifier: pid) {
+            app.terminate()
+        } else {
+            proc.terminate()
+        }
+
+        // Wait up to 5s for clean Cmd+Q shutdown & SQLite cookie WAL flush
+        for _ in 0..<25 {
+            if !proc.isRunning { return }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+
+        if proc.isRunning {
+            proc.terminate()
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if proc.isRunning {
+                kill(pid, SIGKILL)
+            }
+        }
     }
 
     private nonisolated static func gracefullyCloseBrowser(_ session: BrowserSession) async {

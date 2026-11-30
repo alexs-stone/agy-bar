@@ -283,3 +283,35 @@ enum LocalStore {
         }
     }
 }
+
+// MARK: - Browser Launch Argument Builders
+
+enum BrowserLaunchArgs {
+    /// Phase 1: Pure system browser launch with ZERO debugging/automation flags
+    /// so Google never triggers "This browser or app may not be secure".
+    static func interactiveLogin(profilePath: String, initialURL: String) -> [String] {
+        [
+            "--user-data-dir=\(profilePath)",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--window-size=1100,820",
+            "--new-window",
+            initialURL
+        ]
+    }
+
+    /// Phase 2: Headless CDP background scrape using already-persisted cookies.
+    static func headlessCDP(profilePath: String, initialURL: String) -> [String] {
+        [
+            "--user-data-dir=\(profilePath)",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--remote-debugging-port=0",
+            "--remote-allow-origins=http://127.0.0.1",
+            "--window-size=1280,900",
+            "--headless=new",
+            "--mute-audio",
+            initialURL
+        ]
+    }
+}

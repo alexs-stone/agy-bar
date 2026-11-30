@@ -631,7 +631,7 @@ struct MenuBarPopoverView: View {
             VStack(spacing: 10) {
                 Text("还没有绑定 Google 账号")
                     .font(.system(size: 13, weight: .semibold))
-                Text("点右上角「添加账号」在真实浏览器独立窗口登录一次（支持 Passkey/两步验证），之后每次自动后台静默刷新，无需再登。")
+                Text("在纯净系统浏览器独立窗口登录一次（无调试端口，支持 Passkey/两步验证），登完点「我已登录」即自动转后台静默刷新。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

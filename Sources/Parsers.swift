@@ -27,9 +27,11 @@ enum Parsers {
 
     static func formatResetCountdown(_ iso: String, now: Date = Date()) -> String {
         guard !iso.isEmpty, !iso.hasPrefix("1970-01-01") else { return "满额" }
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        guard let date = f.date(from: iso) else { return "" }
+        let fFrac = ISO8601DateFormatter()
+        fFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let fStd = ISO8601DateFormatter()
+        fStd.formatOptions = [.withInternetDateTime]
+        guard let date = fFrac.date(from: iso) ?? fStd.date(from: iso) else { return "" }
         let diff = Int(date.timeIntervalSince(now))
         if diff <= 0 { return "即将刷新" }
         let days = diff / 86400
@@ -38,6 +40,55 @@ enum Parsers {
         if days > 0 { return "\(days)天\(hours)时后刷新" }
         if hours > 0 { return "\(hours)时\(mins)分后刷新" }
         return "\(mins)分后刷新"
+    }
+
+    // MARK: - Duplicate & Shared Billing Helpers
+
+    static func findDuplicateEmailAccount(
+        email: String?,
+        excludingId: UUID,
+        in accounts: [GoogleAccountRecord]
+    ) -> GoogleAccountRecord? {
+        guard let email = email else { return nil }
+        let canon = GoogleEmailNormalizer.canonical(email)
+        guard !canon.isEmpty, canon.contains("@") else { return nil }
+        return accounts.first { other in
+            other.id != excludingId && !other.canonicalEmail.isEmpty && other.canonicalEmail == canon
+        }
+    }
+
+    static func findSharedBillingAccount(
+        billingId: String?,
+        excludingId: UUID,
+        in accounts: [GoogleAccountRecord]
+    ) -> GoogleAccountRecord? {
+        guard let bid = billingId?.trimmingCharacters(in: .whitespacesAndNewlines), !bid.isEmpty else { return nil }
+        return accounts.first { other in
+            other.id != excludingId &&
+            other.billingAccountId.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(bid) == .orderedSame
+        }
+    }
+
+    /// Deduplicates accounts sharing the same GCP Billing Account ID or canonical email
+    /// so the menu bar title never double-counts identical USD balances.
+    static func computeMenuBarTotalVPSUSD(for accounts: [GoogleAccountRecord], now: Date = Date()) -> Double {
+        var seenBillingIds = Set<String>()
+        var seenEmails = Set<String>()
+        var total = 0.0
+        for acc in accounts {
+            let bid = acc.billingAccountId.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let em = acc.canonicalEmail
+            if !bid.isEmpty {
+                if seenBillingIds.contains(bid) { continue }
+                seenBillingIds.insert(bid)
+            }
+            if !em.isEmpty {
+                if seenEmails.contains(em) { continue }
+                seenEmails.insert(em)
+            }
+            total += computeSummary(for: acc, now: now).usdForVPS
+        }
+        return total
     }
 
     // MARK: - Summary & Pro-Rated VPS Runway Calculator
@@ -190,54 +241,74 @@ enum Parsers {
         )
     }
 
-    // MARK: - GCP Billing Credits Page Text Parser (Works on live DOM innerText AND manual paste)
+    // MARK: - GCP Billing Credits Page Text Parser (Structured rows OR raw innerText)
 
     static func parseGCPCreditsText(_ rawText: String) -> [CreditBucket] {
-        let lines = rawText
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .components(separatedBy: "\n")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        let normalized = rawText.replacingOccurrences(of: "\r\n", with: "\n")
 
-        let anchorPattern = #"(?i)(Welcome credit|Free\s*Trial|Google Developer Program|CREDIT_TYPE_MONTHLY|Gen AI & Cloud|Startup credit|Promotional credit)"#
         var blocks: [String] = []
-        var current: [String] = []
+        if normalized.contains("---ROW---") {
+            blocks = normalized
+                .components(separatedBy: "---ROW---")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        } else {
+            let lines = normalized
+                .components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
 
-        for line in lines {
-            let isAnchor = line.range(of: anchorPattern, options: .regularExpression) != nil
-            let currentHasMoney = current.contains { $0.range(of: #"\$[0-9]"#, options: .regularExpression) != nil }
-            if isAnchor && !current.isEmpty && currentHasMoney {
-                blocks.append(current.joined(separator: "\n"))
-                current = [line]
-            } else if isAnchor && current.isEmpty {
-                current = [line]
-            } else if !current.isEmpty {
-                current.append(line)
+            let anchorPattern = #"(?i)(Welcome credit|Free\s+Trial|Google Developer Program|Gen AI & Cloud|Startup credit|Promotional credit)"#
+            let creditIdLinePattern = #"(?i)^(FreeTrial:Credit-|[0-9a-f]{8}-[0-9a-f]{4}-)"#
+
+            var current: [String] = []
+            for line in lines {
+                let isCreditIdMetadata = line.range(of: creditIdLinePattern, options: .regularExpression) != nil
+                let isAnchor = !isCreditIdMetadata && (line.range(of: anchorPattern, options: .regularExpression) != nil)
+                let currentText = current.joined(separator: "\n")
+                let currentHasMoney = currentText.range(of: #"\$[0-9]"#, options: .regularExpression) != nil
+                let currentHasDates = !extractISODates(from: currentText).isEmpty
+
+                if isAnchor && !current.isEmpty && currentHasMoney && currentHasDates {
+                    blocks.append(currentText)
+                    current = [line]
+                } else if isAnchor && current.isEmpty {
+                    current = [line]
+                } else if !current.isEmpty {
+                    current.append(line)
+                }
             }
-        }
-        if !current.isEmpty {
-            blocks.append(current.joined(separator: "\n"))
+            if !current.isEmpty {
+                blocks.append(current.joined(separator: "\n"))
+            }
         }
 
         var results: [CreditBucket] = []
         for (idx, block) in blocks.enumerated() {
+            // Skip explicitly expired / canceled historical rows in GCP Billing table
+            if block.range(of: #"(?i)\b(Expired|Canceled|Cancelled)\b"#, options: .regularExpression) != nil {
+                continue
+            }
+
             let monies = allCaptures(in: block, pattern: #"\$([0-9,]+(?:\.[0-9]{1,2})?)"#)
                 .compactMap { Double($0.replacingOccurrences(of: ",", with: "")) }
             guard !monies.isEmpty else { continue }
 
             let remaining = monies[0]
             let total = monies.count >= 2 ? max(monies[0], monies[1]) : remaining
+            guard total > 0 else { continue }
+
             let dates = extractISODates(from: block)
             let expiresAt = dates.last ?? ""
 
-            let isTrial = block.range(of: #"(?i)welcome credit|free\s*trial"#, options: .regularExpression) != nil
+            let isTrial = block.range(of: #"(?i)(welcome credit|free\s*trial)"#, options: .regularExpression) != nil
             let kind: CreditKind = isTrial ? .gcpFreeTrial : .gdpMonthlyCredit
             let label = isTrial
                 ? "GCP $300 新户试用赠金 (Welcome credit)"
                 : "Ultra/Pro 月度 Gen AI & Cloud 赠金"
 
             results.append(CreditBucket(
-                id: "gcp-\(kind.rawValue)-\(expiresAt.isEmpty ? String(idx) : expiresAt)",
+                id: "gcp-\(kind.rawValue)-\(expiresAt.isEmpty ? "noexp" : expiresAt)-\(idx)",
                 kind: kind,
                 label: label,
                 remaining: remaining,
@@ -253,22 +324,46 @@ enum Parsers {
 
     // MARK: - Developer Benefits & Flow Text Parsers
 
-    static func parseBenefitsActionRequired(_ text: String) -> Bool {
-        return text.range(of: #"(?i)Action Required|Apply credit|Claim.*\$100|Claim.*\$40|Claim.*\$10"#, options: .regularExpression) != nil
+    static func parseBenefitsPage(_ text: String) -> (actionRequired: Bool, detectedPlan: String?) {
+        let actionReq = text.range(
+            of: #"(?i)(Action Required|Apply credit|Claim.*\$100|Claim.*\$40|Claim.*\$10)"#,
+            options: .regularExpression
+        ) != nil
+
+        var plan: String? = nil
+        if text.range(of: #"(?i)\$100\s+monthly\s+Gen\s+AI"#, options: .regularExpression) != nil {
+            plan = "Google AI Ultra (20x)"
+        } else if text.range(of: #"(?i)\$40\s+monthly\s+Gen\s+AI"#, options: .regularExpression) != nil {
+            plan = "Google Developer Premium"
+        } else if text.range(of: #"(?i)\$10\s+monthly\s+Gen\s+AI"#, options: .regularExpression) != nil {
+            plan = "Google AI Pro"
+        }
+        return (actionReq, plan)
     }
 
-    static func parseFlowCreditsFromText(_ text: String) -> (remaining: Double, resetDate: String)? {
-        // Matches patterns like "24,600 credits" or "24,600\nAI credits" or "24600" near credit label
+    static func parseBenefitsActionRequired(_ text: String) -> Bool {
+        parseBenefitsPage(text).actionRequired
+    }
+
+    static func parseFlowCreditsFromText(_ text: String, now: Date = Date()) -> (remaining: Double, resetDate: String)? {
+        // Matches real Flow DOM: "24,600 Google Flow creditsResets Dec 23 at 11:47 PM"
+        // as well as "24,600 AI credits", "24,600 Flow credits", "24600 积分"
         let patterns = [
-            #"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{3,6})\s*(?:AI\s*)?(?:credits|积分)"#,
-            #"(?:AI\s*)?(?:credits|积分)[^\d]{0,20}([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{3,6})"#
+            #"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{2,6})\s*(?:Google\s+Flow\s+|Flow\s+|AI\s+)?(?:credits|积分)"#,
+            #"(?:Google\s+Flow\s+|Flow\s+|AI\s+)?(?:credits|积分)[^\d]{0,20}([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{2,6})"#
         ]
         for pat in patterns {
             if let numStr = firstCapture(in: text, pattern: pat),
                let val = Double(numStr.replacingOccurrences(of: ",", with: "")),
                val >= 0 && val <= 200_000 {
-                let dates = extractISODates(from: text)
-                return (val, dates.first ?? "")
+                let isoDates = extractISODates(from: text)
+                if let explicit = isoDates.first {
+                    return (val, explicit)
+                }
+                if let inferred = extractNextMonthDayISO(from: text, now: now) {
+                    return (val, inferred)
+                }
+                return (val, "")
             }
         }
         return nil
@@ -276,27 +371,27 @@ enum Parsers {
 
     // MARK: - Regex & Date Extraction Helpers
 
+    private static let monthMap: [String: Int] = [
+        "jan": 1, "january": 1,
+        "feb": 2, "february": 2,
+        "mar": 3, "march": 3,
+        "apr": 4, "april": 4,
+        "may": 5,
+        "jun": 6, "june": 6,
+        "jul": 7, "july": 7,
+        "aug": 8, "august": 8,
+        "sep": 9, "sept": 9, "september": 9,
+        "oct": 10, "october": 10,
+        "nov": 11, "november": 11,
+        "dec": 12, "december": 12
+    ]
+
     static func extractISODates(from text: String) -> [String] {
         var dates = Set<String>()
 
         for iso in allCaptures(in: text, pattern: #"\b(20\d{2}-\d{2}-\d{2})\b"#) {
             dates.insert(iso)
         }
-
-        let monthMap: [String: String] = [
-            "jan": "01", "january": "01",
-            "feb": "02", "february": "02",
-            "mar": "03", "march": "03",
-            "apr": "04", "april": "04",
-            "may": "05",
-            "jun": "06", "june": "06",
-            "jul": "07", "july": "07",
-            "aug": "08", "august": "08",
-            "sep": "09", "sept": "09", "september": "09",
-            "oct": "10", "october": "10",
-            "nov": "11", "november": "11",
-            "dec": "12", "december": "12"
-        ]
 
         let engPattern = #"(?i)\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2}),?\s+(20\d{2})\b"#
         if let regex = try? NSRegularExpression(pattern: engPattern) {
@@ -307,11 +402,39 @@ enum Parsers {
                 let day = Int(ns.substring(with: m.range(at: 2))) ?? 1
                 let yr = ns.substring(with: m.range(at: 3))
                 if let mm = monthMap[mon] {
-                    dates.insert(String(format: "%@-%@-%02d", yr, mm, day))
+                    dates.insert(String(format: "%@-%02d-%02d", yr, mm, day))
                 }
             }
         }
         return dates.sorted()
+    }
+
+    /// Parses yearless reset strings like "Resets Dec 23 at 11:47 PM" relative to `now`.
+    static func extractNextMonthDayISO(from text: String, now: Date = Date()) -> String? {
+        let pattern = #"(?i)(?:Resets?|重置[^\w]{0,6})\s*(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2})\b"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let ns = text as NSString
+        guard let m = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges >= 3 else { return nil }
+        let monKey = ns.substring(with: m.range(at: 1)).lowercased()
+        guard let month = monthMap[monKey],
+              let day = Int(ns.substring(with: m.range(at: 2))) else { return nil }
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone.current
+        let curYear = cal.component(.year, from: now)
+        let startToday = cal.startOfDay(for: now)
+
+        for yr in [curYear, curYear + 1] {
+            var comps = DateComponents()
+            comps.year = yr
+            comps.month = month
+            comps.day = day
+            if let candidate = cal.date(from: comps), candidate >= startToday {
+                return String(format: "%04d-%02d-%02d", yr, month, day)
+            }
+        }
+        return nil
     }
 
     static func firstCapture(in text: String, pattern: String) -> String? {
@@ -322,7 +445,7 @@ enum Parsers {
         return ns.substring(with: m.range(at: 1))
     }
 
-    static func allCaptures(in text: String, pattern: String) -> [String] {
+    static func allCaptures(in text: String, pattern: String) -> StringArray {
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
         let ns = text as NSString
         return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { m in
@@ -331,3 +454,5 @@ enum Parsers {
         }
     }
 }
+
+typealias StringArray = [String]

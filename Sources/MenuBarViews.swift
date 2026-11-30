@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import WebKit
 
 @MainActor
 final class AppState: ObservableObject {
@@ -13,6 +14,7 @@ final class AppState: ObservableObject {
 
     let webSync = AccountWebSyncController()
     private var matrixWindow: NSWindow?
+    private var pendingNewAccount: GoogleAccountRecord?
 
     init() {
         self.accounts = LocalStore.load()
@@ -27,7 +29,7 @@ final class AppState: ObservableObject {
     }
 
     var menuBarTitle: String {
-        let totalUSD = accounts.reduce(0.0) { $0 + Parsers.computeSummary(for: $1).usdForVPS }
+        let totalUSD = Parsers.computeMenuBarTotalVPSUSD(for: accounts)
         var parts: [String] = []
         if totalUSD > 0 {
             parts.append("$\(Int(totalUSD.rounded()))")
@@ -51,17 +53,19 @@ final class AppState: ObservableObject {
             self.agyQuota = agyRes
             self.colabLive = colabRes
 
-            // Auto-sync live Colab CU into matching account record
+            // Auto-sync live Colab CU only into the account matching canonical Google email
             if let cu = colabRes.balanceCU, let email = colabRes.email {
-                if let idx = accounts.firstIndex(where: { $0.email.lowercased() == email.lowercased() }) {
+                let targetCanon = GoogleEmailNormalizer.canonical(email)
+                if !targetCanon.isEmpty,
+                   let idx = accounts.firstIndex(where: { $0.canonicalEmail == targetCanon }) {
                     if let cIdx = accounts[idx].credits.firstIndex(where: { $0.kind == .colabCU }) {
                         accounts[idx].credits[cIdx].remaining = cu
                         accounts[idx].credits[cIdx].total = max(accounts[idx].credits[cIdx].total, cu)
                     } else {
                         accounts[idx].credits.append(CreditBucket(
-                            id: "colab-live",
+                            id: "colab-live-\(accounts[idx].id.uuidString.prefix(6))",
                             kind: .colabCU,
-                            label: "Google Colab 算力分 (实时)",
+                            label: "Google Colab 计算单元 (实时)",
                             remaining: cu,
                             total: cu,
                             expiresAt: "",
@@ -75,10 +79,15 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Starts login in an isolated WebKit container WITHOUT persisting a ghost account
+    /// until login/sync resolves a valid, non-duplicate Google account.
     func addNewAccountAndLogin() {
-        let newAcc = GoogleAccountRecord(
+        if let prevPending = pendingNewAccount {
+            removeIsolatedWebDataStore(for: prevPending.id)
+        }
+        let draft = GoogleAccountRecord(
             id: UUID(),
-            alias: "Google 账号 \(accounts.count + 1)",
+            alias: "新账号 \(accounts.count + 1)",
             email: "",
             plan: "Google AI / GCP",
             billingAccountId: "",
@@ -89,63 +98,183 @@ final class AppState: ObservableObject {
             credits: [],
             workloads: []
         )
-        accounts.append(newAcc)
-        selectedAccountId = newAcc.id
-        LocalStore.save(accounts)
-        syncAccountViaWeb(newAcc, autoStart: false)
+        self.pendingNewAccount = draft
+        syncAccountViaWeb(draft, autoStart: false, wipeSessionFirst: false)
     }
 
-    func syncAccountViaWeb(_ account: GoogleAccountRecord, autoStart: Bool = true) {
-        webSync.openLoginAndSync(for: account, autoStartSync: autoStart) { [weak self] result in
-            guard let self else { return }
-            guard let idx = self.accounts.firstIndex(where: { $0.id == account.id }) else { return }
+    func syncAccountViaWeb(
+        _ account: GoogleAccountRecord,
+        autoStart: Bool = true,
+        wipeSessionFirst: Bool = false
+    ) {
+        webSync.openLoginAndSync(
+            for: account,
+            autoStartSync: autoStart,
+            wipeSessionFirst: wipeSessionFirst,
+            onCheckDuplicateEmail: { [weak self] detectedEmail in
+                guard let self else { return nil }
+                return Parsers.findDuplicateEmailAccount(
+                    email: detectedEmail,
+                    excludingId: account.id,
+                    in: self.accounts
+                )
+            },
+            onResolveDuplicateKeepExisting: { [weak self] existing in
+                guard let self else { return }
+                if self.pendingNewAccount?.id == account.id {
+                    self.pendingNewAccount = nil
+                }
+                if self.accounts.contains(where: { $0.id == account.id }) {
+                    self.accounts.removeAll { $0.id == account.id }
+                    LocalStore.save(self.accounts)
+                }
+                self.selectedAccountId = existing.id
+                self.removeIsolatedWebDataStore(for: account.id)
+                self.showToast("已切回「\(existing.alias)」，重复账号已移除")
+            },
+            onWindowClosedWithoutCompletion: { [weak self] in
+                guard let self else { return }
+                if self.pendingNewAccount?.id == account.id {
+                    let cancelId = account.id
+                    self.pendingNewAccount = nil
+                    self.removeIsolatedWebDataStore(for: cancelId)
+                }
+            },
+            onComplete: { [weak self] result in
+                guard let self else { return }
 
-            if let email = result.detectedEmail, !email.isEmpty {
-                self.accounts[idx].email = email
-                if self.accounts[idx].alias.hasPrefix("Google 账号 ") {
-                    self.accounts[idx].alias = email.components(separatedBy: "@").first ?? self.accounts[idx].alias
+                // Final guard against duplicate email before saving
+                if let email = result.detectedEmail,
+                   let dup = Parsers.findDuplicateEmailAccount(email: email, excludingId: account.id, in: self.accounts) {
+                    if self.pendingNewAccount?.id == account.id {
+                        self.pendingNewAccount = nil
+                    }
+                    self.accounts.removeAll { $0.id == account.id }
+                    self.selectedAccountId = dup.id
+                    LocalStore.save(self.accounts)
+                    self.removeIsolatedWebDataStore(for: account.id)
+                    self.showToast("⚠️ \(email) 已存在于「\(dup.alias)」，已自动去重")
+                    return
                 }
-            }
-            if let bid = result.detectedBillingId, !bid.isEmpty {
-                self.accounts[idx].billingAccountId = bid
-            }
-            if !result.gcpCredits.isEmpty {
-                // Replace old GCP trial / monthly grants cleanly while preserving Colab, Flow, Free API
-                self.accounts[idx].credits.removeAll { $0.kind == .gcpFreeTrial || $0.kind == .gdpMonthlyCredit }
-                self.accounts[idx].credits.insert(contentsOf: result.gcpCredits, at: 0)
-            }
-            if let actionReq = result.benefitsActionRequired {
-                self.accounts[idx].monthlyBenefitActionRequired = actionReq
-            }
-            if let flow = result.flowCredits {
-                if let fIdx = self.accounts[idx].credits.firstIndex(where: { $0.kind == .aiCredits }) {
-                    self.accounts[idx].credits[fIdx].remaining = flow.remaining
-                    if !flow.resetDate.isEmpty { self.accounts[idx].credits[fIdx].expiresAt = flow.resetDate }
+
+                let idx: Int
+                if let existingIdx = self.accounts.firstIndex(where: { $0.id == account.id }) {
+                    idx = existingIdx
                 } else {
-                    self.accounts[idx].credits.append(CreditBucket(
-                        id: "flow-live",
-                        kind: .aiCredits,
-                        label: "Google One / Flow 月度 AI 积分",
-                        remaining: flow.remaining,
-                        total: max(25000, flow.remaining),
-                        expiresAt: flow.resetDate,
-                        note: "自动同步自 flow.google.com"
-                    ))
+                    var toInsert = self.pendingNewAccount?.id == account.id ? self.pendingNewAccount! : account
+                    if let email = result.detectedEmail, !email.isEmpty {
+                        toInsert.email = email
+                        toInsert.alias = email.components(separatedBy: "@").first ?? toInsert.alias
+                    }
+                    self.accounts.append(toInsert)
+                    self.pendingNewAccount = nil
+                    idx = self.accounts.count - 1
+                    self.selectedAccountId = toInsert.id
                 }
+
+                if let email = result.detectedEmail, !email.isEmpty {
+                    self.accounts[idx].email = email
+                    if self.accounts[idx].alias.hasPrefix("Google 账号 ") || self.accounts[idx].alias.hasPrefix("新账号 ") {
+                        self.accounts[idx].alias = email.components(separatedBy: "@").first ?? self.accounts[idx].alias
+                    }
+                }
+                if let bid = result.detectedBillingId, !bid.isEmpty {
+                    self.accounts[idx].billingAccountId = bid
+                }
+                if let plan = result.detectedPlan, !plan.isEmpty {
+                    self.accounts[idx].plan = plan
+                }
+                if let upg = result.detectedTrialUpgraded {
+                    self.accounts[idx].trialUpgraded = upg
+                }
+                if !result.gcpCredits.isEmpty {
+                    self.accounts[idx].credits.removeAll { $0.kind == .gcpFreeTrial || $0.kind == .gdpMonthlyCredit }
+                    self.accounts[idx].credits.insert(contentsOf: result.gcpCredits, at: 0)
+                }
+                if let actionReq = result.benefitsActionRequired {
+                    self.accounts[idx].monthlyBenefitActionRequired = actionReq
+                }
+                if let flow = result.flowCredits {
+                    if let fIdx = self.accounts[idx].credits.firstIndex(where: { $0.kind == .aiCredits }) {
+                        self.accounts[idx].credits[fIdx].remaining = flow.remaining
+                        if !flow.resetDate.isEmpty { self.accounts[idx].credits[fIdx].expiresAt = flow.resetDate }
+                    } else {
+                        self.accounts[idx].credits.append(CreditBucket(
+                            id: "flow-live-\(self.accounts[idx].id.uuidString.prefix(6))",
+                            kind: .aiCredits,
+                            label: "Google Flow 月度 AI 积分",
+                            remaining: flow.remaining,
+                            total: max(25000, flow.remaining),
+                            expiresAt: flow.resetDate,
+                            note: "自动同步自 flow.google.com"
+                        ))
+                    }
+                }
+
+                let df = DateFormatter()
+                df.dateFormat = "MM-dd HH:mm"
+                self.accounts[idx].lastWebSyncAt = df.string(from: Date())
+                LocalStore.save(self.accounts)
+                self.showToast(result.summaryMessage)
+                self.refreshLocalCLIs()
             }
-            let df = DateFormatter()
-            df.dateFormat = "MM-dd HH:mm"
-            self.accounts[idx].lastWebSyncAt = df.string(from: Date())
-            LocalStore.save(self.accounts)
-            self.showToast(result.summaryMessage)
-            self.refreshLocalCLIs()
+        )
+    }
+
+    func promptRenameAccount(_ acc: GoogleAccountRecord) {
+        let alert = NSAlert()
+        alert.messageText = "修改账号备注名"
+        alert.informativeText = acc.email.isEmpty ? "为当前账号设置好记的名称：" : "账号邮箱：\(acc.email)"
+        alert.addButton(withTitle: "保存")
+        alert.addButton(withTitle: "取消")
+
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        input.stringValue = acc.alias
+        alert.accessoryView = input
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            let trimmed = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, let idx = accounts.firstIndex(where: { $0.id == acc.id }) {
+                accounts[idx].alias = trimmed
+                LocalStore.save(accounts)
+            }
+        }
+    }
+
+    func confirmAndDeleteAccount(_ acc: GoogleAccountRecord) {
+        if acc.isEmptyGhost {
+            deleteAccount(acc.id)
+            showToast("已移除空白账号「\(acc.alias)」")
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "确定删除账号「\(acc.alias)」？"
+        alert.informativeText = "这会从本地列表中移除 \(acc.email.isEmpty ? acc.alias : acc.email)，并清空该账号专属的 WebKit 登录 Cookie（不影响系统浏览器）。"
+        alert.addButton(withTitle: "删除账号")
+        alert.addButton(withTitle: "取消")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            deleteAccount(acc.id)
+            showToast("已删除账号「\(acc.alias)」")
         }
     }
 
     func deleteAccount(_ id: UUID) {
         accounts.removeAll { $0.id == id }
-        selectedAccountId = accounts.first?.id
+        if selectedAccountId == id {
+            selectedAccountId = accounts.first?.id
+        }
         LocalStore.save(accounts)
+        removeIsolatedWebDataStore(for: id)
+    }
+
+    private func removeIsolatedWebDataStore(for id: UUID) {
+        // Delay briefly so any closing WKWebView releases its dataStore reference first
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            try? await WKWebsiteDataStore.remove(forIdentifier: id)
+        }
     }
 
     func showScopeMatrixWindow() {
@@ -172,7 +301,7 @@ final class AppState: ObservableObject {
     func showToast(_ msg: String) {
         toastMessage = msg
         Task {
-            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
             if toastMessage == msg { toastMessage = nil }
         }
     }
@@ -208,7 +337,7 @@ struct MenuBarPopoverView: View {
             Divider()
             footerBar
         }
-        .frame(width: 410, height: 610)
+        .frame(width: 416, height: 620)
         .onAppear {
             if state.agyQuota == nil {
                 state.refreshLocalCLIs()
@@ -259,7 +388,7 @@ struct MenuBarPopoverView: View {
                             } label: {
                                 HStack(spacing: 4) {
                                     Circle()
-                                        .fill(acc.monthlyBenefitActionRequired ? Color.orange : Color.green)
+                                        .fill(acc.isEmptyGhost ? Color.gray : (acc.monthlyBenefitActionRequired ? Color.orange : Color.green))
                                         .frame(width: 6, height: 6)
                                     Text(acc.alias)
                                         .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
@@ -272,6 +401,16 @@ struct MenuBarPopoverView: View {
                                 )
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button("修改备注名...") { state.promptRenameAccount(acc) }
+                                Button("清空登录态并换号重登") {
+                                    state.syncAccountViaWeb(acc, autoStart: false, wipeSessionFirst: true)
+                                }
+                                Divider()
+                                Button("删除此账号", role: .destructive) {
+                                    state.confirmAndDeleteAccount(acc)
+                                }
+                            }
                         }
                     }
                 }
@@ -288,7 +427,7 @@ struct MenuBarPopoverView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("agy /usage")
+                Text("本机 agy CLI")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(.tertiary)
             }
@@ -345,7 +484,7 @@ struct MenuBarPopoverView: View {
                             .foregroundStyle(.green)
                     }
                 }
-                Text(state.colabLive?.email ?? "本机 colab CLI")
+                Text("本机 CLI：\(state.colabLive?.email ?? "读取中...")")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -373,14 +512,19 @@ struct MenuBarPopoverView: View {
     private var accountCreditsSection: some View {
         if let acc = state.selectedAccount {
             let summary = Parsers.computeSummary(for: acc)
+            let sharedBillingPeer = Parsers.findSharedBillingAccount(
+                billingId: acc.billingAccountId,
+                excludingId: acc.id,
+                in: state.accounts
+            )
 
             VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top) {
+                HStack(alignment: .top, spacing: 6) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(acc.email.isEmpty ? acc.alias : acc.email)
+                        Text(acc.email.isEmpty ? "\(acc.alias)（未完成登录同步）" : acc.email)
                             .font(.system(size: 12.5, weight: .semibold))
-                        Text("\(acc.plan) · \(acc.trialUpgraded ? "正式结算" : "试用保护态")")
-                            .font(.system(size: 11))
+                        Text("\(acc.plan) · \(acc.trialUpgraded ? "正式结算" : "试用保护态")\(acc.lastWebSyncAt.isEmpty ? "" : " · 同步于 \(acc.lastWebSyncAt)")")
+                            .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -392,6 +536,36 @@ struct MenuBarPopoverView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+
+                    Menu {
+                        Button("✏️ 修改备注名...") {
+                            state.promptRenameAccount(acc)
+                        }
+                        Button("🔄 清空登录态并换号重登") {
+                            state.syncAccountViaWeb(acc, autoStart: false, wipeSessionFirst: true)
+                        }
+                        Divider()
+                        Button("🗑️ 删除此账号", role: .destructive) {
+                            state.confirmAndDeleteAccount(acc)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 14))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+
+                if let peer = sharedBillingPeer {
+                    HStack(spacing: 6) {
+                        Image(systemName: "link.circle.fill").foregroundStyle(.blue)
+                        Text("与「\(peer.alias)」共用结算号 \(acc.billingAccountId)，菜单栏总额已自动去重")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                 }
 
                 // Dual bucket headline: VPS vs Gemini API
@@ -433,9 +607,22 @@ struct MenuBarPopoverView: View {
                     .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                 }
 
-                // Individual credit cards with clear scope pills
-                ForEach(acc.credits) { c in
-                    creditRowCard(c)
+                if acc.credits.isEmpty {
+                    VStack(spacing: 8) {
+                        Text("该账号尚未同步到赠金明细")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("点右上角「⚡ 自动同步」读取（若登录的是已添加过的重复 Google 账号，会自动拦截并提示去重）。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(14)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                } else {
+                    ForEach(acc.credits) { c in
+                        creditRowCard(c)
+                    }
                 }
             }
         } else {
@@ -491,7 +678,7 @@ struct MenuBarPopoverView: View {
                 Spacer()
                 Text(exp.text)
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(exp.level == "danger" ? .red : (exp.level == "warn" ? .orange : .secondary))
+                    .foregroundStyle(exp.level == "danger" || exp.level == "expired" ? .red : (exp.level == "warn" ? .orange : .secondary))
             }
 
             HStack(alignment: .firstTextBaseline) {

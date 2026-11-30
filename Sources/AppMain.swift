@@ -23,16 +23,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         popover = NSPopover()
-        popover.contentSize = NSSize(width: 410, height: 610)
+        popover.contentSize = NSSize(width: 416, height: 620)
         popover.behavior = .transient
         popover.contentViewController = NSHostingController(rootView: MenuBarPopoverView(state: state))
 
-        state.objectWillChange
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                DispatchQueue.main.async { self?.updateStatusButton() }
-            }
-            .store(in: &cancellables)
+        Publishers.Merge3(
+            state.$accounts.map { _ in () },
+            state.$agyQuota.map { _ in () },
+            state.$colabLive.map { _ in () }
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] _ in
+            self?.updateStatusButton()
+        }
+        .store(in: &cancellables)
 
         state.refreshLocalCLIs()
 

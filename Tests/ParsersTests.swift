@@ -17,6 +17,11 @@ struct ParsersTestRunner {
     }
 
     static func main() {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        let fixedNow = df.date(from: "2026-11-30")!
+
         // 1. Test 2026-11-16 scope rules & monetary pill scoping
         assertTrue(CreditKind.gcpFreeTrial.coversVPS, "Trial must cover VPS")
         assertTrue(!CreditKind.gcpFreeTrial.coversGeminiAPI, "Trial must NOT cover Gemini API")
@@ -29,13 +34,14 @@ struct ParsersTestRunner {
         assertTrue(CreditKind.colabCU.warningSummary == nil, "Colab CU must not carry irrelevant VPS exclusion warning")
         assertTrue(CreditKind.aiCredits.warningSummary == nil, "Flow credits must not carry irrelevant VPS exclusion warning")
 
-        // 2. Test agy /usage JSON parsing
+        // 2. Test agy /usage JSON parsing + fractional-second ISO countdown
         let agySample = """
-        {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.5979,"reset_time":"2026-12-03T07:02:08Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.9971,"reset_time":"2026-11-30T16:38:09Z"}]}]}}}
+        {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.5979,"reset_time":"2026-12-03T07:02:08.456Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.9971,"reset_time":"2026-11-30T16:38:09Z"}]}]}}}
         """
         let agyParsed = Parsers.parseAgyUsageJSON(agySample)
         assertEqual(agyParsed.buckets.count, 2, "Should parse 2 agy buckets")
         assertTrue(abs((agyParsed.geminiWeekly?.remainingFraction ?? 0) - 0.5979) < 0.001, "Weekly fraction mismatch")
+        assertTrue(!Parsers.formatResetCountdown("2026-12-03T07:02:08.456Z", now: fixedNow).isEmpty, "Fractional ISO countdown must parse")
 
         // 3. Test Colab CLI output parsing
         let colabParsed = Parsers.parseColabOutput(
@@ -46,36 +52,57 @@ struct ParsersTestRunner {
         assertEqual(colabParsed.balanceCU, 2500.0, "Colab balance")
         assertEqual(colabParsed.activeAssignments, 0, "Colab active assignments")
 
-        // 4. Test GCP Billing Credits DOM text parsing
-        let gcpText = """
-        Welcome credit
-        Available
-        $300.00 / $300.00 (100%)
-        Nov 30, 2026 – March 1, 2027
-
-        Google Developer Program premium benefit - CREDIT_TYPE_MONTHLY
-        Available
-        $100.00 / $100.00 (100%)
-        Nov 30, 2026 – November 27, 2027
+        // 4. Test real verbatim GCP Billing /credits/all DOM rows (including Credit IDs & Expired rows!)
+        let gcpVerbatimText = """
+        Welcome credit · Available · 100% · $300.00 · $300.00 · One-time
+        FreeTrial:Credit-01DEMO-A1B2C3-999999
+        Certain usage; see the terms for free trial. · November 30, 2026 · March 1, 2027 · Net pricing
+        Google Developer Program premium benefit - CREDIT_TYPE_MONTHLY · Available · 100% · $100.00 · $100.00 · One-time
+        3df82b6b-e3b6-448e-be63-5444c0a1feab-CREDIT_TYPE_MONTHLY-afaeea1d-4828-4a53-b879-99e0686e674b
+        Following services: all of Google Cloud Platform and Google Maps APIs. · November 30, 2026 · November 27, 2027 · List pricing
+        Promotional credit · Expired · 0% · $0.00 · $50.00 · One-time
+        January 1, 2025 · June 1, 2025
         """
-        let credits = Parsers.parseGCPCreditsText(gcpText)
-        assertEqual(credits.count, 2, "Should parse 2 GCP credits")
+        let credits = Parsers.parseGCPCreditsText(gcpVerbatimText)
+        assertEqual(credits.count, 2, "Should parse 2 active GCP credits and skip Expired")
         assertEqual(credits[0].kind, .gcpFreeTrial, "First should be trial")
-        assertEqual(credits[0].expiresAt, "2027-03-01", "Trial expiry date")
+        assertEqual(credits[0].expiresAt, "2027-03-01", "Trial expiry must not be chopped by FreeTrial:Credit ID")
         assertEqual(credits[1].kind, .gdpMonthlyCredit, "Second should be monthly credit")
-        assertEqual(credits[1].expiresAt, "2027-11-27", "Monthly credit expiry date")
+        assertEqual(credits[1].expiresAt, "2027-11-27", "Monthly credit expiry must not be chopped by CREDIT_TYPE_MONTHLY ID")
+        assertTrue(credits[0].id != credits[1].id, "Credit IDs must be unique")
 
-        // 5. Test Pro-rated VPS runway calculation
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM-dd"
-        let fixedNow = df.date(from: "2026-11-30")!
-        let acc = GoogleAccountRecord(
-            id: UUID(),
-            alias: "Test",
-            email: "test@example.com",
-            plan: "Ultra 20x",
-            billingAccountId: "",
+        // 5. Test real verbatim Google Flow Account dialog text ("24,600 Google Flow creditsResets Dec 23 at 11:47 PM")
+        let flowVerbatim = """
+        Alice Demoalice99@gmail.com
+        Switch account
+        24,600 Google Flow creditsResets Dec 23 at 11:47 PM
+        Upgrade
+        """
+        let flowParsed = Parsers.parseFlowCreditsFromText(flowVerbatim, now: fixedNow)
+        assertTrue(flowParsed != nil, "Must parse '24,600 Google Flow credits'")
+        assertEqual(flowParsed?.remaining, 24600.0, "Flow remaining credits")
+        assertEqual(flowParsed?.resetDate, "2026-12-23", "Flow yearless reset date inferred relative to now")
+
+        // 6. Test Developer Benefits tier + Action Required detection
+        let benefitsSample = """
+        November '26
+        $100 monthly Gen AI & Cloud credits
+        Action Required
+        Apply
+        """
+        let benParsed = Parsers.parseBenefitsPage(benefitsSample)
+        assertTrue(benParsed.actionRequired, "Benefits should detect Action Required")
+        assertEqual(benParsed.detectedPlan, "Google AI Ultra (20x)", "Benefits should detect Ultra $100 tier")
+
+        // 7. Test Pro-rated VPS runway + Duplicate Google Email & Shared Billing Deduplication
+        let id1 = UUID()
+        let id2 = UUID()
+        let acc1 = GoogleAccountRecord(
+            id: id1,
+            alias: "主力 Ultra 20x",
+            email: "alice99@gmail.com",
+            plan: "Google AI Ultra (20x)",
+            billingAccountId: "01DEMO-A1B2C3-999999",
             projectId: "",
             trialUpgraded: false,
             monthlyBenefitActionRequired: false,
@@ -83,11 +110,34 @@ struct ParsersTestRunner {
             credits: credits,
             workloads: [WorkloadItem(id: "w1", name: "Tokyo", region: "asia-northeast1-b", externalIP: "", monthlyCostUSD: 32.94)]
         )
-        let summary = Parsers.computeSummary(for: acc, now: fixedNow)
+        let acc2Dup = GoogleAccountRecord(
+            id: id2,
+            alias: "账号 2",
+            email: "A.LICE99+alt@googlemail.com",
+            plan: "Google AI / GCP",
+            billingAccountId: "01DEMO-A1B2C3-999999",
+            projectId: "",
+            trialUpgraded: false,
+            monthlyBenefitActionRequired: false,
+            lastWebSyncAt: "",
+            credits: credits,
+            workloads: []
+        )
+
+        let summary = Parsers.computeSummary(for: acc1, now: fixedNow)
         assertEqual(summary.usdForVPS, 400.0, "VPS USD total")
         assertEqual(summary.usdForGeminiAPI, 100.0, "API USD total")
         assertTrue((summary.vpsRunwayMonths ?? 0) >= 5.9 && (summary.vpsRunwayMonths ?? 0) <= 6.2, "Runway should be ~6.1 months")
 
-        print("ALL 5 NATIVE SWIFT TESTS PASSED!")
+        // Duplicate detection must catch canonical Gmail match across dots, +tag, case, and googlemail.com
+        let foundDup = Parsers.findDuplicateEmailAccount(email: "A.lice99+test@googlemail.com", excludingId: id2, in: [acc1])
+        assertEqual(foundDup?.id, id1, "Must detect duplicate Google account across canonical Gmail variations")
+        assertTrue(Parsers.findDuplicateEmailAccount(email: "alice99@gmail.com", excludingId: id1, in: [acc1]) == nil, "Must not self-match own account")
+
+        // Menu bar total USD must deduplicate shared billing ID / duplicate email instead of returning $800
+        let dedupTotal = Parsers.computeMenuBarTotalVPSUSD(for: [acc1, acc2Dup], now: fixedNow)
+        assertEqual(dedupTotal, 400.0, "Menu bar total USD must deduplicate identical billing account")
+
+        print("ALL 8 NATIVE SWIFT TEST SUITES PASSED!")
     }
 }

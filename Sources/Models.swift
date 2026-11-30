@@ -165,6 +165,41 @@ struct GoogleAccountRecord: Codable, Identifiable, Equatable {
     var lastWebSyncAt: String
     var credits: [CreditBucket]
     var workloads: [WorkloadItem]
+
+    var canonicalEmail: String {
+        GoogleEmailNormalizer.canonical(email)
+    }
+
+    var isEmptyGhost: Bool {
+        email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        billingAccountId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        credits.isEmpty &&
+        workloads.isEmpty
+    }
+}
+
+enum GoogleEmailNormalizer {
+    /// Canonicalizes Google emails so duplicate checks catch case differences,
+    /// `googlemail.com` vs `gmail.com`, Gmail dots, and `+tag` aliases.
+    static func canonical(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parts = trimmed.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
+            return trimmed
+        }
+        var local = String(parts[0])
+        var domain = String(parts[1])
+        if domain == "googlemail.com" {
+            domain = "gmail.com"
+        }
+        if domain == "gmail.com" {
+            if let plusIdx = local.firstIndex(of: "+") {
+                local = String(local[..<plusIdx])
+            }
+            local = local.replacingOccurrences(of: ".", with: "")
+        }
+        return "\(local)@\(domain)"
+    }
 }
 
 struct QuotaBucket: Codable, Identifiable, Equatable {

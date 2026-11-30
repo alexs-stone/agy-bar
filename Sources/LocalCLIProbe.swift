@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum LocalCLIProbe {
@@ -6,6 +7,7 @@ enum LocalCLIProbe {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let candidates = [
             "\(home)/.local/bin/\(name)",
+            "\(home)/.bun/bin/\(name)",
             "/opt/homebrew/bin/\(name)",
             "/usr/local/bin/\(name)",
             "/usr/bin/\(name)"
@@ -63,13 +65,16 @@ enum LocalCLIProbe {
         var env = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let existingPath = env["PATH"] ?? "/usr/bin:/bin"
-        env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:\(existingPath)"
+        env["PATH"] = "\(home)/.local/bin:\(home)/.bun/bin:/opt/homebrew/bin:/usr/local/bin:\(existingPath)"
         for (k, v) in extraEnv { env[k] = v }
         process.environment = env
 
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
+        let outPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = FileHandle.nullDevice
+
+        let exitSem = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exitSem.signal() }
 
         do {
             try process.run()
@@ -77,13 +82,28 @@ enum LocalCLIProbe {
             return nil
         }
 
-        let sem = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in sem.signal() }
-        if sem.wait(timeout: .now() + timeoutSeconds) == .timedOut {
+        // Drain stdout concurrently to prevent 64 KB pipe buffer deadlocks.
+        var outputData = Data()
+        let readGroup = DispatchGroup()
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outputData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+
+        if exitSem.wait(timeout: .now() + timeoutSeconds) == .timedOut {
+            let pid = process.processIdentifier
             process.terminate()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+                if process.isRunning {
+                    kill(pid, SIGKILL)
+                }
+            }
+            _ = readGroup.wait(timeout: .now() + 1.0)
             return nil
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        return String(data: data, encoding: .utf8)
+
+        _ = readGroup.wait(timeout: .now() + 2.0)
+        return String(data: outputData, encoding: .utf8)
     }
 }

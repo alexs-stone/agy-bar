@@ -64,11 +64,28 @@ final class AccountWebSyncController: ObservableObject {
     }
 
     static func hasSavedProfile(for accountId: UUID) -> Bool {
-        let cookiesPath = profileDir(for: accountId)
-            .appendingPathComponent("Default")
-            .appendingPathComponent("Cookies")
+        let verifiedMarker = profileDir(for: accountId)
+            .appendingPathComponent(".google_auth_verified")
             .path
-        return FileManager.default.fileExists(atPath: cookiesPath)
+        return FileManager.default.fileExists(atPath: verifiedMarker)
+    }
+
+    static func markProfileAuthenticated(for accountId: UUID, email: String) {
+        let marker = profileDir(for: accountId).appendingPathComponent(".google_auth_verified")
+        try? email.data(using: .utf8)?.write(to: marker, options: .atomic)
+    }
+
+    static func pruneOrphanedProfiles(keeping validIds: Set<UUID>) {
+        let validNames = Set(validIds.map { $0.uuidString.uppercased() })
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: profilesRootDir,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        for url in items {
+            if !validNames.contains(url.lastPathComponent.uppercased()) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     static func findInstalledChromiumExecutable() -> (name: String, path: String)? {
@@ -295,15 +312,19 @@ final class AccountWebSyncController: ObservableObject {
         }
     }
 
-    // MARK: - Phase 1: Genuine System Browser Interactive Login (Zero WebSocket Attached During Sign-In)
+    // MARK: - Phase 1: Genuine System Browser Interactive Login (Zero Page WebSocket Attached)
 
     private func runInteractiveBrowserLogin(browserPath: String, profileURL: URL) async throws {
         cleanStaleProfileLocks(profileURL)
+        // Start directly on accounts.google.com with continue -> console.cloud.google.com/billing.
+        // Unlike myaccount.google.com (which serves an unauthenticated /intro page), console.cloud.google.com
+        // NEVER loads until Google Sign-In + 2FA/Passkey genuinely issue SID / __Secure-1PSID cookies!
+        let loginEntryURL = "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fconsole.cloud.google.com%2Fbilling"
         let session = try await launchBrowserProcess(
             browserPath: browserPath,
             profileURL: profileURL,
             headless: false,
-            initialURL: "https://myaccount.google.com/email"
+            initialURL: loginEntryURL
         )
 
         defer {
@@ -312,26 +333,34 @@ final class AccountWebSyncController: ObservableObject {
             }
         }
 
-        // Poll plain HTTP /json/list (no CDP WebSocket attached to page!) until Google login lands on myaccount.google.com
-        let maxTicks = 300 // 5 minutes max for 2FA / Passkey
-        for _ in 0..<maxTicks {
+        // Require BOTH:
+        // 1) Page URL stably landed on https://console.cloud.google.com/... for >= 2 consecutive checks
+        // 2) Authenticated Google SID / __Secure-1PSID cookie verified in the browser cookie jar
+        var consecutiveConsoleTicks = 0
+        let maxTicks = 300 // 5 minutes max for password + Passkey / 2FA
+        for tick in 0..<maxTicks {
             try Task.checkCancellation()
             if !session.process.isRunning {
                 throw BrowserEngineError.loginCancelledByUser
             }
-            if let pages = await fetchCDPPages(port: session.port) {
-                let landed = pages.contains { page in
+            if tick >= 2, let pages = await fetchCDPPages(port: session.port) {
+                let onCloudConsole = pages.contains { page in
                     let u = page.url.lowercased()
-                    return !Self.isGoogleAuthURL(u) &&
-                           u.contains("myaccount.google.com") &&
-                           !u.contains("signin")
+                    return u.hasPrefix("https://console.cloud.google.com/") &&
+                           !Self.isGoogleAuthURL(u)
                 }
-                if landed {
-                    // Let cookies settle for 1.5s, then close the visible window gracefully via Browser.close
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    await Self.gracefullyCloseBrowser(session)
-                    self.activeProcess = nil
-                    return
+                if onCloudConsole {
+                    consecutiveConsoleTicks += 1
+                    if consecutiveConsoleTicks >= 2,
+                       await hasAuthenticatedGoogleCookies(port: session.port, browserWSPath: session.browserWSPath) {
+                        // Let post-login cookies finish writing to SQLite before closing window
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        await Self.gracefullyCloseBrowser(session)
+                        self.activeProcess = nil
+                        return
+                    }
+                } else {
+                    consecutiveConsoleTicks = 0
                 }
             }
             try await Task.sleep(nanoseconds: 1_000_000_000)
@@ -370,6 +399,11 @@ final class AccountWebSyncController: ObservableObject {
             }
         }
 
+        // Fast pre-check: confirm Google SID / __Secure-1PSID cookie exists in jar before navigating
+        if !(await hasAuthenticatedGoogleCookies(port: session.port, browserWSPath: session.browserWSPath)) {
+            throw BrowserEngineError.sessionNeedsInteractiveLogin
+        }
+
         guard let pageWSURL = await waitForFirstPageWebSocket(port: session.port, maxSeconds: 10) else {
             throw BrowserEngineError.cdpPortTimeout
         }
@@ -397,10 +431,11 @@ final class AccountWebSyncController: ObservableObject {
         var benefitsAction: Bool? = nil
         var flowResult: (Double, String)? = nil
 
-        // Step 0: Verify signed-in Google email on myaccount.google.com/email
+        // Step 0: Verify signed-in Google email on myaccount.google.com/email (rejecting /intro logged-out page!)
         try await cdp.navigate("https://myaccount.google.com/email")
         let authOK = try await waitForSettledNonAuthPage(cdp, expectedHost: "myaccount.google.com", maxSeconds: 14)
-        if !authOK {
+        let afterEmailHref = ((try? await cdp.evalString("location.href")) ?? "").lowercased()
+        if !authOK || afterEmailHref.contains("/intro") {
             throw BrowserEngineError.sessionNeedsInteractiveLogin
         }
 
@@ -411,6 +446,9 @@ final class AccountWebSyncController: ObservableObject {
         // Immediate duplicate account check (within ~2 seconds!)
         if let em = detectedEmail, let existing = onCheckDuplicateEmail(em) {
             return .duplicateDetected(email: em, existing: existing)
+        }
+        if let em = detectedEmail {
+            Self.markProfileAuthenticated(for: account.id, email: em)
         }
 
         // Step 1: GCP Billing Credits
@@ -482,6 +520,9 @@ final class AccountWebSyncController: ObservableObject {
 
         if let em = detectedEmail, let existing = onCheckDuplicateEmail(em) {
             return .duplicateDetected(email: em, existing: existing)
+        }
+        if let em = detectedEmail {
+            Self.markProfileAuthenticated(for: account.id, email: em)
         }
 
         var parts: [String] = []
@@ -638,6 +679,34 @@ final class AccountWebSyncController: ObservableObject {
             return nil
         }
         return ua.replacingOccurrences(of: "HeadlessChrome/", with: "Chrome/")
+    }
+
+    private func hasAuthenticatedGoogleCookies(port: Int, browserWSPath: String) async -> Bool {
+        guard let wsURL = URL(string: "ws://127.0.0.1:\(port)\(browserWSPath)") else { return false }
+        let ws = URLSession.shared.webSocketTask(with: wsURL)
+        ws.maximumMessageSize = 8 * 1024 * 1024
+        ws.resume()
+        defer { ws.cancel(with: .normalClosure, reason: nil) }
+
+        do {
+            try await ws.send(.string(#"{"id":1,"method":"Storage.getCookies","params":{}}"#))
+            let msg = try await ws.receive()
+            guard case .string(let text) = msg,
+                  let data = text.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let cookies = (obj["result"] as? [String: Any])?["cookies"] as? [[String: Any]] else {
+                return false
+            }
+            let authCookieNames: Set<String> = ["SID", "__Secure-1PSID", "__Secure-3PSID", "HSID"]
+            return cookies.contains { c in
+                guard let name = c["name"] as? String,
+                      let domain = (c["domain"] as? String)?.lowercased(),
+                      let val = c["value"] as? String else { return false }
+                return authCookieNames.contains(name) && domain.hasSuffix("google.com") && !val.isEmpty
+            }
+        } catch {
+            return false
+        }
     }
 
     nonisolated static func isGoogleAuthURL(_ urlStr: String) -> Bool {

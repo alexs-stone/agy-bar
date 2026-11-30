@@ -16,11 +16,12 @@ final class AppState: ObservableObject {
     private var pendingNewAccount: GoogleAccountRecord?
 
     init() {
-        // Auto-prune any leftover empty ghost records on startup
+        // Auto-prune any leftover empty ghost records and orphaned browser profiles on startup
         let loaded = LocalStore.load().filter { !$0.isEmptyGhost }
         self.accounts = loaded
         self.selectedAccountId = loaded.first?.id
         LocalStore.save(loaded)
+        AccountWebSyncController.pruneOrphanedProfiles(keeping: Set(loaded.map(\.id)))
     }
 
     var selectedAccount: GoogleAccountRecord? {

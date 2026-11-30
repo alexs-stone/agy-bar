@@ -82,6 +82,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct GoogleCreditsBarEntry {
     static func main() {
+        // Ensure single menu bar instance if user double-clicks GoogleCreditsBar.app again
+        let myPid = ProcessInfo.processInfo.processIdentifier
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: "com.googlecreditsbar.app")
+            .filter { $0.processIdentifier != myPid }
+        if let existing = others.first {
+            existing.activate()
+            return
+        }
+
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

@@ -498,8 +498,17 @@ struct MenuBarPopoverView: View {
                 Text(formattedAmount(c))
                     .font(.system(size: 15, weight: .bold, design: .monospaced))
                 Spacer()
-                scopePill("VPS", allowed: c.kind.coversVPS)
-                scopePill("API", allowed: c.kind.coversGeminiAPI)
+                if c.kind.showsMonetaryScopePills {
+                    scopePill("VPS", allowed: c.kind.coversVPS)
+                    scopePill("API", allowed: c.kind.coversGeminiAPI)
+                } else {
+                    Text(c.kind.resourceRoleTag)
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(c.kind.tintColor.opacity(0.12), in: Capsule())
+                        .foregroundStyle(c.kind.tintColor)
+                }
             }
 
             if c.kind.unit != "FREE" {
@@ -511,10 +520,18 @@ struct MenuBarPopoverView: View {
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
-            Text("❌ \(c.kind.excludedSummary)")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.red.opacity(0.85))
-                .lineLimit(2)
+
+            if let warning = c.kind.warningSummary {
+                Text("❌ \(warning)")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.red.opacity(0.85))
+                    .lineLimit(2)
+            } else if let tip = c.kind.tipSummary {
+                Text("💡 \(tip)")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
         }
         .padding(10)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
@@ -608,12 +625,23 @@ struct ScopeMatrixWindowView: View {
                                 .foregroundStyle(kind.tintColor)
                             Text(kind.displayName).font(.headline)
                             Spacer()
-                            Text("VPS \(kind.coversVPS ? "✅" : "❌") · Gemini API \(kind.coversGeminiAPI ? "✅" : "❌")")
-                                .font(.caption.bold())
+                            if kind.showsMonetaryScopePills {
+                                Text("VPS \(kind.coversVPS ? "✅" : "❌") · Gemini API \(kind.coversGeminiAPI ? "✅" : "❌")")
+                                    .font(.caption.bold())
+                            } else {
+                                Text(kind.resourceRoleTag)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(kind.tintColor)
+                            }
                         }
                         Text("有效期：\(kind.validitySummary)").font(.caption).foregroundStyle(.secondary)
                         Text("✅ 可用：\(kind.allowedSummary)").font(.callout)
-                        Text("❌ 不可用/限制：\(kind.excludedSummary)").font(.callout).foregroundStyle(.red)
+                        if let warning = kind.warningSummary {
+                            Text("❌ 注意/排除：\(warning)").font(.callout).foregroundStyle(.red)
+                        }
+                        if let tip = kind.tipSummary {
+                            Text("💡 提示：\(tip)").font(.callout).foregroundStyle(.secondary)
+                        }
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)

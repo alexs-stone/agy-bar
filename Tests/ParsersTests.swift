@@ -17,11 +17,17 @@ struct ParsersTestRunner {
     }
 
     static func main() {
-        // 1. Test 2026-11-16 scope rules
+        // 1. Test 2026-11-16 scope rules & monetary pill scoping
         assertTrue(CreditKind.gcpFreeTrial.coversVPS, "Trial must cover VPS")
         assertTrue(!CreditKind.gcpFreeTrial.coversGeminiAPI, "Trial must NOT cover Gemini API")
         assertTrue(CreditKind.gdpMonthlyCredit.coversVPS, "Monthly credit must cover VPS")
         assertTrue(CreditKind.gdpMonthlyCredit.coversGeminiAPI, "Monthly credit must cover Gemini API")
+        assertTrue(CreditKind.gcpFreeTrial.showsMonetaryScopePills, "Trial USD bucket shows VPS/API pills")
+        assertTrue(CreditKind.gdpMonthlyCredit.showsMonetaryScopePills, "Monthly USD bucket shows VPS/API pills")
+        assertTrue(!CreditKind.colabCU.showsMonetaryScopePills, "Colab CU must not show VPS/API pills")
+        assertTrue(!CreditKind.aiCredits.showsMonetaryScopePills, "Flow credits must not show VPS/API pills")
+        assertTrue(CreditKind.colabCU.warningSummary == nil, "Colab CU must not carry irrelevant VPS exclusion warning")
+        assertTrue(CreditKind.aiCredits.warningSummary == nil, "Flow credits must not carry irrelevant VPS exclusion warning")
 
         // 2. Test agy /usage JSON parsing
         let agySample = """

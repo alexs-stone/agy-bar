@@ -58,6 +58,21 @@ enum CreditKind: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    var showsMonetaryScopePills: Bool {
+        unit == "USD"
+    }
+
+    var resourceRoleTag: String {
+        switch self {
+        case .gcpFreeTrial: return "云基建赠金"
+        case .gdpMonthlyCredit: return "全能赠金"
+        case .colabCU: return "GPU / TPU 算力"
+        case .aiCredits: return "Veo / Imagen 积分"
+        case .aiStudioFree: return "免费 API ✅"
+        case .gcpAlwaysFree: return "永久免费机 ✅"
+        }
+    }
+
     var validitySummary: String {
         switch self {
         case .gcpFreeTrial: return "90 天有效，过期清零，VPS 等基建优先抵扣"
@@ -73,21 +88,31 @@ enum CreditKind: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .gcpFreeTrial: return "Compute Engine VPS、30GB 标准盘、Standard 200GB 流量、Cloud Run"
         case .gdpMonthlyCredit: return "全部 GCP 云服务（含 VPS）+ Gemini API 付费层（Neon/Carbon）+ Vertex AI"
-        case .colabCU: return "云端 GPU（T4/L4/A100/H100）与 TPU、ComfyUI/Blender 渲染"
+        case .colabCU: return "云端 GPU（T4 ~1.15 / L4 ~1.94 / A100 ~12 CU/h）与 TPU、ComfyUI/Blender 渲染"
         case .aiCredits: return "Google Flow（Veo 视频 / Imagen 生图）、Whisk"
         case .aiStudioFree: return "gemini-4-hydrogen / gemini-3.8-flash 免费调用（接 PAL / gemini-api）"
         case .gcpAlwaysFree: return "美区 3 选 1（us-west1/central1/east1）1 台 e2-micro + 30GB 标准盘"
         }
     }
 
-    var excludedSummary: String {
+    /// Hard exclusions or billing traps worth highlighting in red/orange.
+    /// Kept nil for dedicated non-USD buckets (Colab / Flow / Free API) so UI stays uncluttered.
+    var warningSummary: String? {
         switch self {
         case .gcpFreeTrial: return "不可用于 Gemini API / Vertex AI（2026-11-16 新规排除）；未升级不可开 GPU"
-        case .gdpMonthlyCredit: return "每月需在 me.developers.google.com/benefits 确认 Apply 绑定结算账号"
-        case .colabCU: return "不可做 24×7 公网 VPS，不可抵扣 GCP 账单或 Gemini API"
-        case .aiCredits: return "不可抵扣 VPS/API；Antigravity 建议把 AI Credit Overages 设为 Never"
-        case .aiStudioFree: return "gemini-4-neon / gemini-4-carbon 免费层限额为 0"
-        case .gcpAlwaysFree: return "台湾/东京等非美区不免费；Balanced/SSD 盘或闲置静态 IP 会收费"
+        case .gcpAlwaysFree: return "仅限美区标准盘，东京/台湾或 Balanced/SSD 盘、闲置静态 IP 会收费"
+        case .gdpMonthlyCredit, .colabCU, .aiCredits, .aiStudioFree: return nil
+        }
+    }
+
+    /// Calm, actionable tip shown in secondary color.
+    var tipSummary: String? {
+        switch self {
+        case .gcpFreeTrial, .gcpAlwaysFree: return nil
+        case .gdpMonthlyCredit: return "每笔 12 个月有效可叠加 · 每月在 Developer Benefits 确认 Apply 入账"
+        case .colabCU: return "90 天有效可叠加 · 跑完记得 colab stop 停机防空烧"
+        case .aiCredits: return "按月重置不结转 · Antigravity 建议把 AI Credit Overages 设为 Never"
+        case .aiStudioFree: return "gemini-4-neon / gemini-4-carbon 付费模型需切至月赠金结算项目"
         }
     }
 

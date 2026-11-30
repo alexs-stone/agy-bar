@@ -1,0 +1,79 @@
+import AppKit
+import Combine
+import SwiftUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem!
+    private var popover: NSPopover!
+    private let state = AppState()
+    private var cancellables = Set<AnyCancellable>()
+    private var refreshTimer: Timer?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = statusItem.button {
+            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Google Credits Bar")
+            button.imagePosition = .imageLeading
+            button.action = #selector(togglePopover(_:))
+            button.target = self
+            updateStatusButton()
+        }
+
+        popover = NSPopover()
+        popover.contentSize = NSSize(width: 410, height: 610)
+        popover.behavior = .transient
+        popover.contentViewController = NSHostingController(rootView: MenuBarPopoverView(state: state))
+
+        state.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateStatusButton() }
+            }
+            .store(in: &cancellables)
+
+        state.refreshLocalCLIs()
+
+        // Auto-refresh local CLIs (Antigravity + Colab) every 5 minutes
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.state.refreshLocalCLIs()
+            }
+        }
+
+        // Open popover briefly on initial launch so the user immediately sees the menu bar app
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.showPopover()
+        }
+    }
+
+    private func updateStatusButton() {
+        statusItem.button?.title = " \(state.menuBarTitle)"
+    }
+
+    private func showPopover() {
+        guard let button = statusItem.button else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    }
+
+    @objc private func togglePopover(_ sender: Any?) {
+        if popover.isShown {
+            popover.performClose(sender)
+        } else {
+            showPopover()
+        }
+    }
+}
+
+@main
+struct GoogleCreditsBarEntry {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.run()
+    }
+}

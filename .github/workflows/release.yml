@@ -1,0 +1,26 @@
+name: Build macOS Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Tests & Build .app
+        run: |
+          chmod +x build.sh
+          ./build.sh
+      - name: Package zip
+        run: |
+          cd build
+          zip -r GoogleCreditsBar-macos.zip GoogleCreditsBar.app
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GoogleCreditsBar-macos
+          path: build/GoogleCreditsBar-macos.zip

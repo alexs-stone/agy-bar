@@ -667,6 +667,9 @@ final class AccountWebSyncController: ObservableObject {
                 }
 
                 let rawCredits = try await pollGCPCreditsTableText(cdp, maxSeconds: 22)
+                if rawCredits.localizedCaseInsensitiveContains("FreeTrialUpgrade:") {
+                    detectedTrialUpgraded = true
+                }
                 let parsed = Parsers.parseGCPCreditsText(rawCredits)
                 debugLines.append("step1 bid=\(bid) /credits/all href=\((try? await cdp.evalString("location.href")) ?? "") rawLen=\(rawCredits.count) parsedCount=\(parsed.count)")
                 debugLines.append("--- rawCredits (\(bid)) ---\n\(String(rawCredits.prefix(2000)))")
@@ -1141,6 +1144,7 @@ final class AccountWebSyncController: ObservableObject {
           const roots = [document];
           document.querySelectorAll('*').forEach(el => { if (el.shadowRoot) roots.push(el.shadowRoot); });
 
+          const curRe = /(US\\$|HK\\$|NT\\$|CA\\$|A\\$|S\\$|\\$|€|£|¥|USD|EUR|GBP|JPY|CNY|HKD|TWD|CAD|AUD|SGD)/i;
           const rows = [];
           for (const r of roots) {
             for (const tr of r.querySelectorAll('cfc-table tr, tbody tr, [role="row"]')) {
@@ -1150,7 +1154,7 @@ final class AccountWebSyncController: ObservableObject {
               if (thCount > 1 && tdCount === 0) continue;
 
               const txt = (tr.innerText || '').trim();
-              if (/(\\$|USD)/i.test(txt)) {
+              if (curRe.test(txt)) {
                 rows.push(txt);
               }
             }
@@ -1174,7 +1178,7 @@ final class AccountWebSyncController: ObservableObject {
                 if txt.contains("---STRUCTURED-ROWS---") {
                     return txt
                 }
-                if (txt.contains("$") || txt.localizedCaseInsensitiveContains("USD")) &&
+                if !Parsers.extractCurrencyAmounts(in: txt).isEmpty &&
                    keywords.contains(where: { txt.localizedCaseInsensitiveContains($0) }) {
                     return txt
                 }
@@ -1188,9 +1192,9 @@ final class AccountWebSyncController: ObservableObject {
     }
 
     private func pollOverviewTrialText(_ cdp: CDPPageClient, maxSeconds: Int) async throws -> String {
-        let markers = ["Welcome credit", "Free Trial", "免费试用", "欢迎赠金", "Out of $"]
+        let markers = ["Welcome credit", "Free Trial", "免费试用", "欢迎赠金", "Out of"]
         return try await pollPageText(cdp, maxSeconds: maxSeconds) { txt in
-            (txt.contains("$") || txt.localizedCaseInsensitiveContains("USD")) &&
+            !Parsers.extractCurrencyAmounts(in: txt).isEmpty &&
             markers.contains(where: { txt.localizedCaseInsensitiveContains($0) })
         }
     }

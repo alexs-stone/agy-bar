@@ -208,6 +208,45 @@ struct ParsersTestRunner {
         assertEqual(zhParsed[0].total, 300.0, "Chinese row total USD")
         assertEqual(zhParsed[0].expiresAt, "2027-02-08", "Chinese row expiry ISO date")
 
-        print("ALL 12 NATIVE SWIFT TEST SUITES PASSED!")
+        // 13. Regression test: Euro (€) GCP Welcome credit after upgrade + Chinese 已过期 row filtering
+        let euroDOMText = """
+        ---STRUCTURED-ROWS---
+        Welcome credit · 将在 18 天后过期 · 100% · €257.47 · €257.47 · 一次性
+        FreeTrialUpgrade:CreditId-FreeTrial:Credit-01DEMO-EU1234-999999
+        特定使用情况；请查看免费试用条款。 · 2026年11月30日 · 2026年12月19日 · 净价
+        ---ROW---
+        Welcome credit · 已过期 · — · €257.47 · €257.47 · 一次性
+        FreeTrial:Credit-01DEMO-EU1234-999999
+        特定使用情况；请查看免费试用条款。 · 2026年9月19日 · 2026年11月30日 · 净价
+        """
+        let euroParsed = Parsers.parseGCPCreditsText(euroDOMText)
+        assertEqual(euroParsed.count, 1, "Should parse 1 active Euro credit and skip 中文 已过期 row")
+        assertEqual(euroParsed[0].kind, .gcpFreeTrial, "Euro Welcome credit must classify as gcpFreeTrial")
+        assertEqual(euroParsed[0].currency, "€", "Euro credit currency symbol must be preserved")
+        assertEqual(euroParsed[0].remaining, 257.47, "Euro remaining amount")
+        assertEqual(euroParsed[0].total, 257.47, "Euro total amount")
+        assertEqual(euroParsed[0].expiresAt, "2026-12-19", "Euro expiry date")
+
+        let euroAcc = GoogleAccountRecord(
+            id: UUID(),
+            alias: "bob Pro 5x",
+            email: "bob1234@gmail.com",
+            plan: "Google AI Pro (5x)",
+            billingAccountId: "01DEMO-EU1234-999999",
+            projectId: "",
+            trialUpgraded: true,
+            monthlyBenefitActionRequired: false,
+            lastWebSyncAt: "",
+            credits: euroParsed,
+            workloads: []
+        )
+        let euroSummary = Parsers.computeSummary(for: euroAcc, now: fixedNow)
+        assertEqual(euroSummary.primaryCurrency, "€", "Account summary primaryCurrency should be €")
+        assertEqual(euroSummary.usdForVPS, 257.47, "Account summary VPS amount should stay in native €")
+
+        let combinedUSD = Parsers.computeMenuBarTotalVPSUSD(for: [acc1, euroAcc], now: fixedNow)
+        assertTrue(combinedUSD > 690.0 && combinedUSD < 710.0, "Menu bar total should convert €257.47 + $400 into ~$700")
+
+        print("ALL 13 NATIVE SWIFT TEST SUITES PASSED!")
     }
 }

@@ -621,8 +621,8 @@ struct MenuBarPopoverView: View {
 
                 // Dual bucket headline: VPS vs Gemini API
                 HStack(spacing: 8) {
-                    miniKPI(title: "可用于 VPS", value: String(format: "$%.0f", summary.usdForVPS), badge: "VPS ✅", color: Color(red: 0.15, green: 0.39, blue: 0.92))
-                    miniKPI(title: "可用于 Gemini API", value: String(format: "$%.0f", summary.usdForGeminiAPI), badge: "API ✅", color: Color(red: 0.02, green: 0.59, blue: 0.41))
+                    miniKPI(title: "可用于 VPS", value: String(format: "%@%.0f", summary.primaryCurrency, summary.usdForVPS), badge: "VPS ✅", color: Color(red: 0.15, green: 0.39, blue: 0.92))
+                    miniKPI(title: "可用于 Gemini API", value: String(format: "%@%.0f", summary.primaryCurrency, summary.usdForGeminiAPI), badge: "API ✅", color: Color(red: 0.02, green: 0.59, blue: 0.41))
                 }
 
                 if acc.monthlyBenefitActionRequired {
@@ -771,7 +771,7 @@ struct MenuBarPopoverView: View {
 
     private func formattedAmount(_ c: CreditBucket) -> String {
         switch c.kind.unit {
-        case "USD": return String(format: "$%.2f / $%.0f", c.remaining, c.total)
+        case "USD": return String(format: "%@%.2f / %@%.0f", c.currency, c.remaining, c.currency, c.total)
         case "FREE": return "免费层 ($0 消耗)"
         default: return "\(Int(c.remaining.rounded())) \(c.kind.unit)"
         }

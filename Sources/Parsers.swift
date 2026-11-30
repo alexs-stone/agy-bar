@@ -86,7 +86,8 @@ enum Parsers {
                 if seenEmails.contains(em) { continue }
                 seenEmails.insert(em)
             }
-            total += computeSummary(for: acc, now: now).usdForVPS
+            let summary = computeSummary(for: acc, now: now)
+            total += CurrencyNormalizer.approximateUSD(summary.usdForVPS, currency: summary.primaryCurrency)
         }
         return total
     }
@@ -100,6 +101,7 @@ enum Parsers {
         var colabCU = 0.0
         var flowCR = 0
         var urgentCount = 0
+        var seenMonetaryCurrencies = Set<String>()
 
         struct SimGrant {
             var remaining: Double
@@ -119,6 +121,7 @@ enum Parsers {
             switch c.kind.unit {
             case "USD":
                 if c.remaining > 0 {
+                    seenMonetaryCurrencies.insert(c.currency)
                     usdTotal += c.remaining
                     if c.kind.coversVPS {
                         usdVPS += c.remaining
@@ -136,6 +139,8 @@ enum Parsers {
                 break
             }
         }
+
+        let primaryCurrency = seenMonetaryCurrencies.count == 1 ? (seenMonetaryCurrencies.first ?? "$") : "$"
 
         let monthlyBurn = account.workloads.reduce(0.0) { $0 + $1.monthlyCostUSD }
         var runway: Double? = nil
@@ -175,6 +180,7 @@ enum Parsers {
         }
 
         return AccountComputedSummary(
+            primaryCurrency: primaryCurrency,
             usdTotal: (usdTotal * 100).rounded() / 100,
             usdForVPS: (usdVPS * 100).rounded() / 100,
             usdForGeminiAPI: (usdAPI * 100).rounded() / 100,
@@ -243,6 +249,33 @@ enum Parsers {
 
     // MARK: - GCP Billing Credits Page Text Parser (Structured rows OR raw innerText)
 
+    static func extractCurrencyAmounts(in text: String) -> [(currency: String, value: Double)] {
+        let pattern = #"(?i)(US\$|HK\$|NT\$|CA\$|A\$|S\$|\$|€|£|¥|USD|EUR|GBP|HKD|TWD|CAD|AUD|SGD|JPY|CNY)\s*([0-9,]+(?:\.[0-9]{1,2})?)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = text as NSString
+        var out: [(String, Double)] = []
+        for m in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges >= 3 {
+            let rawCur = ns.substring(with: m.range(at: 1)).uppercased()
+            let rawNum = ns.substring(with: m.range(at: 2)).replacingOccurrences(of: ",", with: "")
+            guard let val = Double(rawNum) else { continue }
+            let norm: String
+            switch rawCur {
+            case "US$", "USD", "$": norm = "$"
+            case "EUR", "€": norm = "€"
+            case "GBP", "£": norm = "£"
+            case "JPY", "CNY", "¥": norm = "¥"
+            case "HKD", "HK$": norm = "HK$"
+            case "TWD", "NT$": norm = "NT$"
+            case "CAD", "CA$": norm = "CA$"
+            case "AUD", "A$": norm = "A$"
+            case "SGD", "S$": norm = "S$"
+            default: norm = rawCur
+            }
+            out.append((norm, val))
+        }
+        return out
+    }
+
     static func parseGCPCreditsText(_ rawText: String) -> [CreditBucket] {
         var normalized = rawText.replacingOccurrences(of: "\r\n", with: "\n")
         let hasStructuredHeader = normalized.contains("---STRUCTURED-ROWS---")
@@ -263,14 +296,14 @@ enum Parsers {
                 .filter { !$0.isEmpty }
 
             let anchorPattern = #"(?i)(Welcome credit|Free\s+Trial|Google Developer Program|Gen AI & Cloud|Startup credit|Promotional credit|Google Cloud credit|CREDIT_TYPE_MONTHLY)|欢迎赠金|免费试用|促销赠金|开发者计划|赠金"#
-            let creditIdLinePattern = #"(?i)^(FreeTrial:Credit-|[0-9a-f]{8}-[0-9a-f]{4}-)"#
+            let creditIdLinePattern = #"(?i)^(FreeTrial|.*:CreditId-|.*:Credit-|[0-9a-f]{8}-[0-9a-f]{4}-)"#
 
             var current: [String] = []
             for line in lines {
                 let isCreditIdMetadata = line.range(of: creditIdLinePattern, options: .regularExpression) != nil
                 let isAnchor = !isCreditIdMetadata && (line.range(of: anchorPattern, options: .regularExpression) != nil)
                 let currentText = current.joined(separator: "\n")
-                let currentHasMoney = currentText.range(of: #"(?i)(?:US\$|\$|USD\s*)[0-9]"#, options: .regularExpression) != nil
+                let currentHasMoney = !extractCurrencyAmounts(in: currentText).isEmpty
                 let currentHasDates = !extractISODates(from: currentText).isEmpty
 
                 if isAnchor && !current.isEmpty && currentHasMoney && currentHasDates {
@@ -294,21 +327,21 @@ enum Parsers {
                 continue
             }
 
-            let monies = allCaptures(in: block, pattern: #"(?:US\$|\$|USD\s*)([0-9,]+(?:\.[0-9]{1,2})?)"#)
-                .compactMap { Double($0.replacingOccurrences(of: ",", with: "")) }
-            guard !monies.isEmpty else { continue }
+            let amounts = extractCurrencyAmounts(in: block)
+            guard !amounts.isEmpty else { continue }
 
-            let remaining = monies[0]
-            let total = monies.count >= 2 ? max(monies[0], monies[1]) : remaining
+            let currency = amounts[0].currency
+            let remaining = amounts[0].value
+            let total = amounts.count >= 2 ? max(amounts[0].value, amounts[1].value) : remaining
             guard total > 0 else { continue }
 
             let dates = extractISODates(from: block)
             let expiresAt = dates.last ?? ""
 
-            let isTrial = block.range(of: #"(?i)(welcome credit|free\s*trial)|欢迎赠金|免费试用"#, options: .regularExpression) != nil
+            let isTrial = block.range(of: #"(?i)(welcome credit|free\s*trial|FreeTrial)|欢迎赠金|免费试用"#, options: .regularExpression) != nil
             let kind: CreditKind = isTrial ? .gcpFreeTrial : .gdpMonthlyCredit
             let label = isTrial
-                ? "GCP $300 新户试用赠金 (Welcome credit)"
+                ? (currency == "$" ? "GCP $300 新户试用赠金 (Welcome credit)" : "GCP 试用赠金 (Welcome credit)")
                 : "Ultra/Pro 月度 Gen AI & Cloud 赠金"
 
             results.append(CreditBucket(
@@ -317,6 +350,7 @@ enum Parsers {
                 label: label,
                 remaining: remaining,
                 total: total,
+                currency: currency,
                 expiresAt: expiresAt,
                 note: isTrial
                     ? "自动同步自 GCP Billing（2026-11-16 新规起仅限 VPS/基建）"

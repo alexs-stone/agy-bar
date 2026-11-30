@@ -136,12 +136,77 @@ struct CreditBucket: Codable, Identifiable, Equatable {
     var label: String
     var remaining: Double
     var total: Double
+    var currency: String
     var expiresAt: String // YYYY-MM-DD or ""
     var note: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, label, remaining, total, currency, expiresAt, note
+    }
+
+    init(
+        id: String,
+        kind: CreditKind,
+        label: String,
+        remaining: Double,
+        total: Double,
+        currency: String = "$",
+        expiresAt: String,
+        note: String
+    ) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.remaining = remaining
+        self.total = total
+        self.currency = currency
+        self.expiresAt = expiresAt
+        self.note = note
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.kind = try c.decode(CreditKind.self, forKey: .kind)
+        self.label = try c.decode(String.self, forKey: .label)
+        self.remaining = try c.decode(Double.self, forKey: .remaining)
+        self.total = try c.decode(Double.self, forKey: .total)
+        self.currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "$"
+        self.expiresAt = try c.decode(String.self, forKey: .expiresAt)
+        self.note = try c.decode(String.self, forKey: .note)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(label, forKey: .label)
+        try c.encode(remaining, forKey: .remaining)
+        try c.encode(total, forKey: .total)
+        try c.encode(currency, forKey: .currency)
+        try c.encode(expiresAt, forKey: .expiresAt)
+        try c.encode(note, forKey: .note)
+    }
 
     var fraction: Double {
         guard total > 0 else { return 1.0 }
         return min(1.0, max(0.0, remaining / total))
+    }
+}
+
+enum CurrencyNormalizer {
+    static func approximateUSD(_ amount: Double, currency: String) -> Double {
+        switch currency {
+        case "€": return amount * 1.165
+        case "£": return amount * 1.27
+        case "HK$": return amount * 0.128
+        case "NT$": return amount * 0.031
+        case "CA$": return amount * 0.72
+        case "A$": return amount * 0.65
+        case "S$": return amount * 0.74
+        case "¥": return amount * 0.0067
+        default: return amount
+        }
     }
 }
 
@@ -281,6 +346,7 @@ struct ColabLiveSnapshot: Codable, Equatable {
 }
 
 struct AccountComputedSummary: Equatable {
+    var primaryCurrency: String
     var usdTotal: Double
     var usdForVPS: Double
     var usdForGeminiAPI: Double

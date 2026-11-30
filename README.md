@@ -1,4 +1,4 @@
-# GoogleCreditsBar
+# Agy Bar
 
 > **Zero-dependency native macOS 14+ Menu Bar app (~1 MB)** inspired by [CodexBar](https://github.com/steipete/CodexBar) — tracks **Antigravity quotas**, **Google Colab Compute Units**, **GCP $300 Free Trial**, **Ultra/Pro monthly $100/$40/$10 Gen AI credits**, and **Google Flow credits** across multiple isolated Google accounts, with **2026 eligibility scope badges** (`VPS ✅/❌`, `Gemini API ✅/❌`) and VPS runway math.
 >
@@ -16,7 +16,7 @@
   1. **Local CLI Probe (instant, 0 tokens)**: Runs `AGY_CLI_DISABLE_AUTO_UPDATE=true agy -p "/usage" --output-format json` for live Antigravity 5h/weekly quotas and `colab whoami && colab usage` for live Colab CU balance & active GPU warnings.
   2. **Per-Account Headless Browser Sync**: Silently visits your GCP Billing Credits, Google Developer Program Benefits (checks unclaimed monthly `$100/$40/$10` grants), and Google Flow to parse live balances and expiry dates, with instant duplicate-account detection.
 - **2026 Eligibility Scope Engine**: Clearly flags the **Nov 16, 2026** rule — `$300` Free Trial covers VPS/infra (`VPS ✅`, `API ❌`), while monthly Ultra/Pro Gen AI credits cover both (`VPS ✅`, `API ✅`).
-- **Privacy-First Local Storage**: Account records are stored solely in `~/Library/Application Support/GoogleCreditsBar/accounts.json`, completely outside this repository.
+- **Privacy-First Local Storage**: Account records are stored solely in `~/Library/Application Support/AgyBar/accounts.json`, completely outside this repository.
 
 ---
 
@@ -27,10 +27,10 @@ Requires only Apple Command Line Tools (`xcode-select --install`).
 ```bash
 chmod +x build.sh
 ./build.sh
-open build/GoogleCreditsBar.app
+open build/AgyBar.app
 ```
 
-To install permanently, drag `build/GoogleCreditsBar.app` into `/Applications/`.
+To install permanently, drag `build/AgyBar.app` into `/Applications/`.
 
 ## License
 

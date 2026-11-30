@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_NAME="GoogleCreditsBar"
+APP_NAME="AgyBar"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 MACOS_DIR="$APP_BUNDLE/Contents/MacOS"
@@ -43,13 +43,15 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleExecutable</key>
-  <string>GoogleCreditsBar</string>
+  <string>AgyBar</string>
   <key>CFBundleIdentifier</key>
-  <string>com.googlecreditsbar.app</string>
+  <string>com.agybar.app</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
+  <key>CFBundleDisplayName</key>
+  <string>Agy Bar</string>
   <key>CFBundleName</key>
-  <string>GoogleCreditsBar</string>
+  <string>Agy Bar</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

@@ -162,6 +162,28 @@ struct ParsersTestRunner {
         assertTrue(headlessArgs.contains("--headless=new"), "Phase 2 sync must run headless")
         assertTrue(headlessArgs.contains("--remote-debugging-port=0"), "Phase 2 sync must enable ephemeral CDP port")
 
-        print("ALL 9 NATIVE SWIFT TEST SUITES PASSED!")
+        // 10. Test concise 3-char prefix + short plan tier formatting
+        assertEqual(
+            AccountLabelFormatter.defaultShortAlias(email: "alice99@gmail.com", plan: "Google AI Ultra (20x)"),
+            "ali Ultra20x",
+            "Should format Ultra 20x with 3-char email prefix"
+        )
+        assertEqual(
+            AccountLabelFormatter.defaultShortAlias(email: "bob1234@gmail.com", plan: "Google AI Pro (5x)"),
+            "bob Pro 5x",
+            "Should format Pro 5x with 3-char email prefix"
+        )
+        assertEqual(
+            AccountLabelFormatter.defaultShortAlias(email: "xy@gmail.com", plan: "Google AI Pro"),
+            "xy Pro 5x",
+            "Should handle <3 char local parts cleanly"
+        )
+        assertEqual(
+            AccountLabelFormatter.defaultShortAlias(email: "demo@gmail.com", plan: "Google AI / GCP"),
+            "dem",
+            "Should omit unknown generic plan suffix"
+        )
+
+        print("ALL 10 NATIVE SWIFT TEST SUITES PASSED!")
     }
 }

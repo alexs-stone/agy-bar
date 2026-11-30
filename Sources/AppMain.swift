@@ -15,7 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Google Credits Bar")
+            button.image = AgyMenuBarIconRenderer.makeTemplateIcon(quotaFraction: nil)
+            button.image?.accessibilityDescription = "Agy Bar"
             button.imagePosition = .imageLeading
             button.action = #selector(togglePopover(_:))
             button.target = self
@@ -61,6 +62,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateStatusButton() {
+        let img = AgyMenuBarIconRenderer.makeTemplateIcon(quotaFraction: state.agyQuota?.geminiWeekly?.remainingFraction)
+        img.accessibilityDescription = "Agy Bar"
+        statusItem.button?.image = img
         statusItem.button?.title = " \(state.menuBarTitle)"
     }
 
@@ -80,11 +84,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
-struct GoogleCreditsBarEntry {
+struct AgyBarEntry {
     static func main() {
-        // Ensure single menu bar instance if user double-clicks GoogleCreditsBar.app again
+        // Ensure single menu bar instance if user double-clicks AgyBar.app again
         let myPid = ProcessInfo.processInfo.processIdentifier
-        let others = NSRunningApplication.runningApplications(withBundleIdentifier: "com.googlecreditsbar.app")
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: "com.agybar.app")
             .filter { $0.processIdentifier != myPid }
         if let existing = others.first {
             existing.activate()

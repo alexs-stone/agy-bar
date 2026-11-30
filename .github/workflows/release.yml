@@ -21,9 +21,9 @@ jobs:
       - name: Package .app with ditto
         run: |
           cd build
-          ditto -c -k --keepParent GoogleCreditsBar.app GoogleCreditsBar-macos.zip
+          ditto -c -k --keepParent AgyBar.app AgyBar-macos.zip
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GoogleCreditsBar-macos
-          path: build/GoogleCreditsBar-macos.zip
+          name: AgyBar-macos
+          path: build/AgyBar-macos.zip

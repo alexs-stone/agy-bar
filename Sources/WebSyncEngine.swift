@@ -63,7 +63,7 @@ private final class LoginGuidePanelController {
             backing: .buffered,
             defer: false
         )
-        p.title = "Google Credits Bar — 安全登录引导"
+        p.title = "Agy Bar — 安全登录引导"
         p.level = .floating
         p.isFloatingPanel = true
         p.becomesKeyOnlyIfNeeded = true
@@ -124,7 +124,7 @@ private struct LoginGuideHUDView: View {
 }
 
 /// Drives a genuine system Chromium browser (Chrome / Brave / Edge / Arc) using a per-account
-/// isolated `--user-data-dir` inside `~/Library/Application Support/GoogleCreditsBar/browser-profiles/<uuid>`.
+/// isolated `--user-data-dir` inside `~/Library/Application Support/AgyBar/browser-profiles/<uuid>`.
 /// - First login opens a pure system browser window with ZERO debugging/automation flags (100% Passkey / 2FA compatible, never triggers Google's "This browser or app may not be secure" block, never touches personal browser cookies).
 /// - All subsequent syncs run silently in `--headless=new` background mode without popping any window or asking to re-login.
 @MainActor

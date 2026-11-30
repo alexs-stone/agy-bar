@@ -335,8 +335,8 @@ enum Parsers {
             plan = "Google AI Ultra (20x)"
         } else if text.range(of: #"(?i)\$40\s+monthly\s+Gen\s+AI"#, options: .regularExpression) != nil {
             plan = "Google Developer Premium"
-        } else if text.range(of: #"(?i)\$10\s+monthly\s+Gen\s+AI"#, options: .regularExpression) != nil {
-            plan = "Google AI Pro"
+        } else if text.range(of: #"(?i)(\$10\s+monthly\s+Gen\s+AI|Google\s+AI\s+Pro)"#, options: .regularExpression) != nil {
+            plan = "Google AI Pro (5x)"
         }
         return (actionReq, plan)
     }

@@ -54,7 +54,8 @@ Inspired by [CodexBar](https://github.com/steipete/CodexBar), **Agy Bar** gives 
    - **2026-11-16 Eligibility Scope Badges**: Explicitly flags what each USD bucket can pay for:
      - **GCP $300 Welcome / Free Trial**: `VPS ✅` · `API ❌` *(excluded from Gemini API & Vertex AI starting Nov 16, 2026)*
      - **Ultra/Pro Monthly Gen AI & Cloud Credits (`$100` / `$40` / `$10`)**: `VPS ✅` · `API ✅` *(12-month stackable validity, oldest-expiring consumed first)*
-   - **Concise Account Pills**: Compact 3-character email prefix + plan tier pills (`swk Ultra20x`, `chi Pro 5x`).
+     - **AI Studio Free Tier & GCP Always Free Cards**: Displays live-verified AI Studio Free Tier rate limits (`Hydrogen / 3.8 Flash: 5 RPM · 250K TPM · 20 RPD`, `3.5 Flash Lite: 15 RPM · 500 RPD`, `Gemma 4: 30 RPM · 14.4K RPD`, `Embedding: 1,000 RPD`) and exact US Always Free VPS specs (`e2-micro · Xeon 2 shared vCPU / 0.25 core + 1 GB RAM + 30 GB pd-standard + Standard 200 GB/mo egress`).
+   - **Concise Account Pills**: Compact 3-character email prefix + plan tier pills (`ali Ultra20x`, `bob Pro 5x`).
    - **Pre-Discount Runway Estimation**: Simulates oldest-expiring-first burn across active grants against configured monthly VPS workloads to estimate true remaining months of runway.
 
 5. **Built-In Unclaimed Perks Onboarding & Privacy-First Local Storage**
@@ -81,7 +82,7 @@ chmod +x build.sh
 open build/AgyBar.app
 ```
 
-`./build.sh` compiles and runs all 14 native Swift unit test suites first, then builds `build/AgyBar.app` with an ad-hoc signature and generated `AppIcon.icns`.
+`./build.sh` compiles and runs all 15 native Swift unit test suites first, then builds `build/AgyBar.app` with an ad-hoc signature and generated `AppIcon.icns`.
 
 ---
 
@@ -120,7 +121,8 @@ Haven't claimed your perks yet? Start with Step 1 **[Milk Google (`milk-google`)
    - **2026-11-16 可用范围徽章**：清晰标明每笔美元赠金的适用边界：
      - **GCP $300 新户试用赠金**：`VPS ✅` · `API ❌` *（2026 年 11 月 16 日起已排除 Gemini API / Vertex AI）*
      - **Ultra/Pro 月度 Gen AI & Cloud 赠金（`$100` / `$40` / `$10`）**：`VPS ✅` · `API ✅` *（每笔 12 个月有效可叠加，按最早到期优先扣费）*
-   - **紧凑账号胶囊标签**：自动生成「3 位邮箱前缀 + 订阅档位」短标签（如 `swk Ultra20x`、`chi Pro 5x`）。
+     - **AI Studio 免费层额度与永久免费 VPS 规格直显**：卡片直接展示实测免费层限速明细（`Hydrogen / 3.8 Flash` `5 RPM · 250K TPM · 20/天`、`3.5 Flash Lite` `15 RPM · 500/天`、`Gemma 4` `30 RPM · 14.4K/天`、`Embedding` `1,000/天`）与美区永久免费 VPS 完整硬件型号（`e2-micro`：Xeon 2 共享 vCPU / 0.25 基线核 + `1 GB` 内存 + `30 GB pd-standard` 标准机械盘 + `Standard` 200 GB/月出站）。
+   - **紧凑账号胶囊标签**：自动生成「3 位邮箱前缀 + 订阅档位」短标签（如 `ali Ultra20x`、`bob Pro 5x`）。
    - **折前月耗续航推算**：按「最早到期优先消耗」模拟多笔赠金与当前 VPS 月耗，估算真实可稳定运行的月数（Runway）。
 
 5. **未领号前奏引导与隐私优先本地存储**
@@ -147,7 +149,7 @@ chmod +x build.sh
 open build/AgyBar.app
 ```
 
-`./build.sh` 会先编译并运行全部 14 组原生 Swift 单元测试，随后构建带图标与本地签名的 `build/AgyBar.app`。
+`./build.sh` 会先编译并运行全部 15 组原生 Swift 单元测试，随后构建带图标与本地签名的 `build/AgyBar.app`。
 
 ---
 

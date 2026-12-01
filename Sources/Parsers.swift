@@ -17,8 +17,8 @@ enum Parsers {
         return cal.dateComponents([.day], from: startToday, to: startTarget).day
     }
 
-    static func expiryBadgeText(days: Int?) -> (text: String, level: String) {
-        guard let d = days else { return ("长期/周期", "none") }
+    static func expiryBadgeText(days: Int?, kind: CreditKind? = nil) -> (text: String, level: String) {
+        guard let d = days else { return (kind?.noExpiryBadgeLabel ?? "长期/周期", "none") }
         if d < 0 { return ("已过期 \(-d) 天", "expired") }
         if d <= 14 { return ("剩 \(d) 天", "danger") }
         if d <= 30 { return ("剩 \(d) 天", "warn") }

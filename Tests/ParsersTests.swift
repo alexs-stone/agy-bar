@@ -292,6 +292,41 @@ struct ParsersTestRunner {
             "Install command must point to alexs-stone/milk-google"
         )
 
-        print("ALL 14 NATIVE SWIFT TEST SUITES PASSED!")
+        // 15. Test explicit AI Studio Free Tier quotas & GCP Always Free e2-micro hardware specs
+        assertEqual(
+            CreditKind.aiStudioFree.freeSpecHeadline,
+            "5~30 RPM · 20~14.4K/天 ($0)",
+            "AI Studio Free card headline must show concrete RPM and daily RPD range"
+        )
+        assertTrue(
+            CreditKind.aiStudioFree.allowedSummary.contains("5 RPM") &&
+            CreditKind.aiStudioFree.allowedSummary.contains("500/天") &&
+            CreditKind.aiStudioFree.allowedSummary.contains("14.4K/天"),
+            "AI Studio Free allowedSummary must detail Hydrogen/Flash, 3.5 Lite, and Gemma 4 quotas"
+        )
+        assertEqual(
+            Parsers.expiryBadgeText(days: nil, kind: .aiStudioFree).text,
+            "每日午夜重置",
+            "AI Studio Free right badge should show daily reset cadence"
+        )
+        assertEqual(
+            CreditKind.gcpAlwaysFree.freeSpecHeadline,
+            "e2-micro · 2C / 1G / 30G 标准盘",
+            "Always Free VPS card headline must explicitly state e2-micro CPU/RAM/Disk model"
+        )
+        assertTrue(
+            CreditKind.gcpAlwaysFree.allowedSummary.contains("e2-micro") &&
+            CreditKind.gcpAlwaysFree.allowedSummary.contains("1GB") &&
+            CreditKind.gcpAlwaysFree.allowedSummary.contains("pd-standard") &&
+            CreditKind.gcpAlwaysFree.allowedSummary.contains("200GB"),
+            "Always Free VPS allowedSummary must list exact e2-micro CPU, 1GB RAM, 30GB pd-standard, and Standard 200GB egress"
+        )
+        assertEqual(
+            Parsers.expiryBadgeText(days: nil, kind: .gcpAlwaysFree).text,
+            "永久 $0/月",
+            "Always Free VPS right badge should show permanent $0/mo"
+        )
+
+        print("ALL 15 NATIVE SWIFT TEST SUITES PASSED!")
     }
 }

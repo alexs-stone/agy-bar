@@ -738,29 +738,35 @@ struct MenuBarPopoverView: View {
 
     private func creditRowCard(_ c: CreditBucket) -> some View {
         let days = Parsers.daysUntil(c.expiresAt)
-        let exp = Parsers.expiryBadgeText(days: days)
+        let exp = Parsers.expiryBadgeText(days: days, kind: c.kind)
+        let trimmedNote = c.note.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(c.kind.badgeTitle)
                     .font(.system(size: 10, weight: .bold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(c.kind.tintColor.opacity(0.14), in: Capsule())
                     .foregroundStyle(c.kind.tintColor)
+                    .fixedSize()
 
                 Text(c.label)
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
-                Spacer()
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 4)
                 Text(exp.text)
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(exp.level == "danger" || exp.level == "expired" ? .red : (exp.level == "warn" ? .orange : .secondary))
+                    .fixedSize()
             }
 
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(formattedAmount(c))
-                    .font(.system(size: 15, weight: .bold, design: .monospaced))
-                Spacer()
+                    .font(.system(size: c.kind.unit == "FREE" ? 13.5 : 15, weight: .bold, design: .monospaced))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.86)
+                Spacer(minLength: 4)
                 if c.kind.showsMonetaryScopePills {
                     scopePill("VPS", allowed: c.kind.coversVPS)
                     scopePill("API", allowed: c.kind.coversGeminiAPI)
@@ -771,6 +777,7 @@ struct MenuBarPopoverView: View {
                         .padding(.vertical, 2)
                         .background(c.kind.tintColor.opacity(0.12), in: Capsule())
                         .foregroundStyle(c.kind.tintColor)
+                        .fixedSize()
                 }
             }
 
@@ -782,18 +789,25 @@ struct MenuBarPopoverView: View {
             Text("✅ \(c.kind.allowedSummary)")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if c.kind.unit == "FREE", !trimmedNote.isEmpty {
+                Text("📌 \(trimmedNote)")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if let warning = c.kind.warningSummary {
                 Text("❌ \(warning)")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.red.opacity(0.85))
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if let tip = c.kind.tipSummary {
                 Text("💡 \(tip)")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(10)
@@ -810,6 +824,9 @@ struct MenuBarPopoverView: View {
     }
 
     private func formattedAmount(_ c: CreditBucket) -> String {
+        if let freeSpec = c.kind.freeSpecHeadline {
+            return freeSpec
+        }
         switch c.kind.unit {
         case "USD": return String(format: "%@%.2f / %@%.0f", c.currency, c.remaining, c.currency, c.total)
         case "FREE": return "免费层 ($0 消耗)"
@@ -972,6 +989,11 @@ struct ScopeMatrixWindowView: View {
                                     .font(.caption.bold())
                                     .foregroundStyle(kind.tintColor)
                             }
+                        }
+                        if let freeSpec = kind.freeSpecHeadline {
+                            Text("核心规格 / 额度：\(freeSpec)")
+                                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                .foregroundStyle(kind.tintColor)
                         }
                         Text("有效期：\(kind.validitySummary)").font(.caption).foregroundStyle(.secondary)
                         Text("✅ 可用：\(kind.allowedSummary)").font(.callout)

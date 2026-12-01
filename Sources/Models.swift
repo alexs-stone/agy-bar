@@ -50,7 +50,30 @@ enum CreditKind: String, Codable, CaseIterable, Identifiable {
         case .colabCU: return "Google Colab 计算单元 (CU)"
         case .aiCredits: return "Google One / Flow 月度 AI 积分"
         case .aiStudioFree: return "AI Studio 免费层 API Key"
-        case .gcpAlwaysFree: return "GCP Always Free 永久免费机"
+        case .gcpAlwaysFree: return "GCP Always Free 永久免费机 (e2-micro)"
+        }
+    }
+
+    /// Headline specification shown in place of generic "$0" text for non-monetary free tiers.
+    var freeSpecHeadline: String? {
+        switch self {
+        case .aiStudioFree:
+            return "5~30 RPM · 20~14.4K/天 ($0)"
+        case .gcpAlwaysFree:
+            return "e2-micro · 2C / 1G / 30G 标准盘"
+        case .gcpFreeTrial, .gdpMonthlyCredit, .colabCU, .aiCredits:
+            return nil
+        }
+    }
+
+    /// Right-hand cadence badge when `expiresAt` is empty.
+    var noExpiryBadgeLabel: String {
+        switch self {
+        case .aiStudioFree: return "每日午夜重置"
+        case .gcpAlwaysFree: return "永久 $0/月"
+        case .aiCredits: return "按月重置"
+        case .colabCU: return "90天滚动"
+        case .gcpFreeTrial, .gdpMonthlyCredit: return "长期/周期"
         }
     }
 
@@ -89,8 +112,8 @@ enum CreditKind: String, Codable, CaseIterable, Identifiable {
         case .gdpMonthlyCredit: return "每笔 12 个月有效，每月可叠加，优先扣最早到期"
         case .colabCU: return "90 天有效可叠加（T4 ~1.15 / L4 ~1.94 CU/h）"
         case .aiCredits: return "按月重置不结转（Ultra 20x 含 25,000/月）"
-        case .aiStudioFree: return "长期免费（按分钟/日限速，0 消耗赠金）"
-        case .gcpAlwaysFree: return "升级正式账号后长期有效，不扣赠金"
+        case .aiStudioFree: return "长期免费（按独立无结算项目限速，太平洋时间每日午夜重置，0 扣费）"
+        case .gcpAlwaysFree: return "升级正式账号（FreeTrialUpgrade）后永久 $0/月，赠金过期后仍免费"
         }
     }
 
@@ -100,8 +123,8 @@ enum CreditKind: String, Codable, CaseIterable, Identifiable {
         case .gdpMonthlyCredit: return "全部 GCP 云服务（含 VPS）+ Gemini API 付费层（Neon/Carbon）+ Vertex AI"
         case .colabCU: return "云端 GPU（T4 ~1.15 / L4 ~1.94 / A100 ~12 CU/h）与 TPU、ComfyUI/Blender 渲染"
         case .aiCredits: return "Google Flow（Veo 视频 / Imagen 生图）、Whisk"
-        case .aiStudioFree: return "gemini-4-hydrogen / gemini-3.8-flash 免费调用（接 PAL / gemini-api）"
-        case .gcpAlwaysFree: return "美区 3 选 1（us-west1/central1/east1）1 台 e2-micro + 30GB 标准盘"
+        case .aiStudioFree: return "Hydrogen / 3.8 Flash: 5 RPM · 250K TPM · 20/天 ｜ 3.5 Lite: 15 RPM · 500/天 ｜ Gemma 4: 30 RPM · 14.4K/天 ｜ Embedding: 1,000/天"
+        case .gcpAlwaysFree: return "型号 e2-micro（Xeon 2共享vCPU/0.25基线核 + 1GB内存 + 30GB pd-standard标准机械盘 + Standard 200GB/月出站，推荐配 2GB Swap）· 美区 us-west1/central1/east1 三选一"
         }
     }
 
@@ -110,7 +133,7 @@ enum CreditKind: String, Codable, CaseIterable, Identifiable {
     var warningSummary: String? {
         switch self {
         case .gcpFreeTrial: return "不可用于 Gemini API / Vertex AI（2026-11-16 新规排除）；未升级不可开 GPU"
-        case .gcpAlwaysFree: return "仅限美区标准盘，东京/台湾或 Balanced/SSD 盘、闲置静态 IP 会收费"
+        case .gcpAlwaysFree: return "仅限美区三区 + pd-standard 标准机械盘；选东京/台湾、Balanced/SSD 盘或关机闲置保留静态 IP 会收费"
         case .gdpMonthlyCredit, .colabCU, .aiCredits, .aiStudioFree: return nil
         }
     }
@@ -122,7 +145,7 @@ enum CreditKind: String, Codable, CaseIterable, Identifiable {
         case .gdpMonthlyCredit: return "每笔 12 个月有效可叠加 · 每月在 Developer Benefits 确认 Apply 入账"
         case .colabCU: return "90 天有效可叠加 · 跑完记得 colab stop 停机防空烧"
         case .aiCredits: return "按月重置不结转 · Antigravity 建议把 AI Credit Overages 设为 Never"
-        case .aiStudioFree: return "gemini-4-neon / gemini-4-carbon 付费模型需切至月赠金结算项目"
+        case .aiStudioFree: return "Neon / Carbon / 3.1 Pro 免费层为 0 需切至月赠金项目；免费层输入默认可能用于改进产品"
         }
     }
 

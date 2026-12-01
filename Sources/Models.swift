@@ -6,9 +6,9 @@ import SwiftUI
 enum CompanionSkillConfig {
     static let githubOwner = "alexs-stone"
     static let agyBarRepoURL = "https://github.com/alexs-stone/agy-bar"
-    static let skillRepoURL = "https://github.com/alexs-stone/google-ai-perks-skill"
-    static let installCommand = "git clone https://github.com/alexs-stone/google-ai-perks-skill.git /tmp/google-ai-perks-skill && /tmp/google-ai-perks-skill/install.sh && rm -rf /tmp/google-ai-perks-skill"
-    static let agentStarterPrompt = "请读取 google-ai-perks 技能，一步步检查并指导我领取 GCP $300 试用赠金、每月 $100/$40/$10 开发者赠金、Colab 算力与 Flow 积分，并配置 $50/月折前预算告警与免密 SSH VPS。"
+    static let skillRepoURL = "https://github.com/alexs-stone/suck-google-dry"
+    static let installCommand = "git clone https://github.com/alexs-stone/suck-google-dry.git /tmp/suck-google-dry && /tmp/suck-google-dry/install.sh && rm -rf /tmp/suck-google-dry"
+    static let agentStarterPrompt = "请使用 suck-google-dry（吸干谷歌）技能，一步步检查并指导我领取 GCP $300 试用赠金、每月 $100/$40/$10 开发者赠金、Colab 算力与 Flow 积分，并配置 $50/月折前预算告警与免密 SSH VPS。"
 }
 
 // MARK: - Credit Kind & 2026 Eligibility Scope Rules

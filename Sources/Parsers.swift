@@ -194,7 +194,7 @@ enum Parsers {
     }
 
     /// Returns true when an account currently has $0 usable monetary credits
-    /// (so Agy Bar can surface the Step 1 `google-ai-perks-skill` onboarding guide).
+    /// (so Agy Bar can surface the Step 1 `suck-google-dry` / 吸干谷歌 onboarding guide).
     static func shouldRecommendPerksSkill(for account: GoogleAccountRecord, now: Date = Date()) -> Bool {
         let summary = computeSummary(for: account, now: now)
         return summary.usdForVPS <= 0.001 && summary.usdForGeminiAPI <= 0.001

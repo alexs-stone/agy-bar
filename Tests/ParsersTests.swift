@@ -247,6 +247,51 @@ struct ParsersTestRunner {
         let combinedUSD = Parsers.computeMenuBarTotalVPSUSD(for: [acc1, euroAcc], now: fixedNow)
         assertTrue(combinedUSD > 690.0 && combinedUSD < 710.0, "Menu bar total should convert €257.47 + $400 into ~$700")
 
-        print("ALL 13 NATIVE SWIFT TEST SUITES PASSED!")
+        // 14. Test companion google-ai-perks-skill onboarding recommendation & alexs-stone URLs
+        assertEqual(
+            Parsers.shouldRecommendPerksSkill(for: acc1, now: fixedNow),
+            false,
+            "Account with active USD credits should not show unclaimed perks callout"
+        )
+        assertEqual(
+            Parsers.shouldRecommendPerksSkill(for: euroAcc, now: fixedNow),
+            false,
+            "Account with active Euro credits should not show unclaimed perks callout"
+        )
+        let unclaimedAcc = GoogleAccountRecord(
+            id: UUID(),
+            alias: "new Pro 5x",
+            email: "newuser@gmail.com",
+            plan: "Google AI Pro (5x)",
+            billingAccountId: "",
+            projectId: "",
+            trialUpgraded: false,
+            monthlyBenefitActionRequired: false,
+            lastWebSyncAt: "12-01 11:00",
+            credits: [
+                CreditBucket(id: "cu", kind: .colabCU, label: "Colab CU", remaining: 500, total: 500, expiresAt: "", note: ""),
+                CreditBucket(id: "flow", kind: .aiCredits, label: "Flow", remaining: 25000, total: 25000, expiresAt: "", note: "")
+            ],
+            workloads: []
+        )
+        assertEqual(
+            Parsers.shouldRecommendPerksSkill(for: unclaimedAcc, now: fixedNow),
+            true,
+            "Account with $0 GCP monetary credits should trigger google-ai-perks-skill onboarding even if Colab/Flow exist"
+        )
+        assertTrue(
+            CompanionSkillConfig.skillRepoURL.contains("alexs-stone/google-ai-perks-skill"),
+            "Skill repo URL must reference alexs-stone"
+        )
+        assertTrue(
+            CompanionSkillConfig.agyBarRepoURL.contains("alexs-stone/agy-bar"),
+            "Agy Bar repo URL must reference alexs-stone"
+        )
+        assertTrue(
+            CompanionSkillConfig.installCommand.contains("github.com/alexs-stone/google-ai-perks-skill.git"),
+            "Install command must point to alexs-stone/google-ai-perks-skill"
+        )
+
+        print("ALL 14 NATIVE SWIFT TEST SUITES PASSED!")
     }
 }

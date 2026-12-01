@@ -313,7 +313,7 @@ final class AppState: ObservableObject {
             defer: false
         )
         win.title = "Agy Bar — 2026 赠金与额度可用范围速查表"
-        win.contentView = NSHostingView(rootView: ScopeMatrixWindowView())
+        win.contentView = NSHostingView(rootView: ScopeMatrixWindowView(state: self))
         win.center()
         win.isReleasedWhenClosed = false
         self.matrixWindow = win
@@ -326,6 +326,24 @@ final class AppState: ObservableObject {
         Task {
             try? await Task.sleep(nanoseconds: 4_500_000_000)
             if toastMessage == msg { toastMessage = nil }
+        }
+    }
+
+    func copySkillInstallCommand() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(CompanionSkillConfig.installCommand, forType: .string)
+        showToast("✅ 已复制前奏 Skill 安装命令！终端运行后可让 Agy/Claude/Codex 指导领取")
+    }
+
+    func copySkillStarterPrompt() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(CompanionSkillConfig.agentStarterPrompt, forType: .string)
+        showToast("✅ 已复制唤醒词！直接粘贴给 Agy / Claude Code / Codex 即可开始领取")
+    }
+
+    func openSkillGuideRepo() {
+        if let url = URL(string: CompanionSkillConfig.skillRepoURL) {
+            NSWorkspace.shared.open(url)
         }
     }
 }
@@ -625,6 +643,18 @@ struct MenuBarPopoverView: View {
                     miniKPI(title: "可用于 Gemini API", value: String(format: "%@%.0f", summary.primaryCurrency, summary.usdForGeminiAPI), badge: "API ✅", color: Color(red: 0.02, green: 0.59, blue: 0.41))
                 }
 
+                if Parsers.shouldRecommendPerksSkill(for: acc) {
+                    PerksPreludeCalloutView(
+                        title: acc.lastWebSyncAt.isEmpty
+                            ? "🎁 还没领 GCP $300 + $100 赠金？（前奏引导）"
+                            : "🎁 当前账号 GCP 赠金为 $0 — 还没领取开发者权益？",
+                        compact: false,
+                        onCopyInstall: { state.copySkillInstallCommand() },
+                        onCopyPrompt: { state.copySkillStarterPrompt() },
+                        onOpenGuide: { state.openSkillGuideRepo() }
+                    )
+                }
+
                 if acc.monthlyBenefitActionRequired {
                     HStack(spacing: 6) {
                         Image(systemName: "gift.fill").foregroundStyle(.orange)
@@ -673,9 +703,19 @@ struct MenuBarPopoverView: View {
                     state.addNewAccountAndLogin()
                 }
                 .buttonStyle(.borderedProminent)
+
+                Divider().padding(.vertical, 2)
+
+                PerksPreludeCalloutView(
+                    title: "🎁 还没领 $300 / $100 赠金或没开 VPS？",
+                    compact: true,
+                    onCopyInstall: { state.copySkillInstallCommand() },
+                    onCopyPrompt: { state.copySkillStarterPrompt() },
+                    onOpenGuide: { state.openSkillGuideRepo() }
+                )
             }
             .frame(maxWidth: .infinity)
-            .padding(20)
+            .padding(16)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 11))
         }
     }
@@ -800,6 +840,25 @@ struct MenuBarPopoverView: View {
             }
             .buttonStyle(.borderless)
 
+            Menu {
+                Button("📋 复制一键安装命令 (Agy / Claude / Codex)") {
+                    state.copySkillInstallCommand()
+                }
+                Button("💬 复制发给 Agent 的领取唤醒词") {
+                    state.copySkillStarterPrompt()
+                }
+                Divider()
+                Button("📖 打开 google-ai-perks-skill 仓库 ↗") {
+                    state.openSkillGuideRepo()
+                }
+            } label: {
+                Label("领赠金 Skill", systemImage: "gift")
+                    .font(.system(size: 11.5))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("还没领取 $300 + $100 赠金？安装前奏 Skill 让 AI Agent 指导领取与开通 VPS")
+
             Spacer()
 
             if let acc = state.selectedAccount, !acc.billingAccountId.isEmpty {
@@ -824,9 +883,48 @@ struct MenuBarPopoverView: View {
     }
 }
 
+// MARK: - Unclaimed Perks Prelude Callout Card
+
+struct PerksPreludeCalloutView: View {
+    let title: String
+    let compact: Bool
+    let onCopyInstall: () -> Void
+    let onCopyPrompt: () -> Void
+    let onOpenGuide: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: compact ? 11.5 : 12, weight: .semibold))
+                .foregroundStyle(.primary)
+            Text("配套前奏项目 google-ai-perks-skill 支持 Antigravity / Claude Code / Codex 手把手带你领齐 $300 试用金、每月 $100/$40 赠金、Colab 算力并开通免密 VPS。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Button("📋 复制安装命令", action: onCopyInstall)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                Button("💬 复制唤醒词", action: onCopyPrompt)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                Spacer()
+                Button("📖 领取指南 ↗", action: onOpenGuide)
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 10.5, weight: .medium))
+            }
+        }
+        .padding(compact ? 8 : 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.purple.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+    }
+}
+
 // MARK: - 2026 Eligibility Scope Matrix Window
 
 struct ScopeMatrixWindowView: View {
+    @ObservedObject var state: AppState
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -836,6 +934,24 @@ struct ScopeMatrixWindowView: View {
                     .font(.callout)
                     .padding(10)
                     .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+
+                PerksPreludeCalloutView(
+                    title: "🧭 Step 1 前奏项目：还没领赠金 / 没配预算与 VPS？用 google-ai-perks-skill 引导领取",
+                    compact: false,
+                    onCopyInstall: { state.copySkillInstallCommand() },
+                    onCopyPrompt: { state.copySkillStarterPrompt() },
+                    onOpenGuide: { state.openSkillGuideRepo() }
+                )
+
+                if let toast = state.toastMessage {
+                    Text(toast)
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 8))
+                }
 
                 ForEach(CreditKind.allCases) { kind in
                     VStack(alignment: .leading, spacing: 6) {

@@ -14,9 +14,18 @@
 ![Bundle Size](https://img.shields.io/badge/App%20Size-~2.7%20MB%20(.app)%20%7C%20~1.2%20MB%20bin-1E64EC)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 
-[English](#-english) · [简体中文](#-简体中文) · [Companion Skill (`google-ai-perks-skill`)](https://github.com/ffreedomfree/google-ai-perks-skill)
+[English](#-english) · [简体中文](#-简体中文) · [Step 1 Prelude (`google-ai-perks-skill`)](https://github.com/alexs-stone/google-ai-perks-skill)
 
 </div>
+
+---
+
+## 🧭 Two-Stage Ecosystem: Prelude → Monitor / 完整两步闭环：前奏领权益 → 状态栏盯盘
+
+| Stage / 阶段 | Project / 项目 | What It Does / 定位与作用 |
+|---|---|---|
+| **Stage 1 · Prelude 🎁**<br>*(Claim & Setup / 领取前奏)* | **[google-ai-perks-skill](https://github.com/alexs-stone/google-ai-perks-skill)** | **Haven't claimed your `$300` / `$100` credits or VPS yet?** Install this cross-agent skill (`agy` / `claude` / `codex`) so your AI assistant guides you step-by-step through claiming GCP `$300`, monthly `$100/$40/$10`, `$50/mo` budget alerts, Tokyo/US VPS + SSH, Colab & Flow.<br>**还没领权益或没开 VPS？** 先装这套跨平台技能让 AI 手把手带你领齐并配置好防烧护栏。 |
+| **Stage 2 · Daily Monitor 📊**<br>*(Current Repo 📍 / 当前盯盘工具)* | **[Agy Bar](https://github.com/alexs-stone/agy-bar)** | **Track every account cleanly in your macOS 14+ Menu Bar** — live `agy` quotas, multi-currency `$300/$100` credits, `2026-11-16` `VPS ✅/❌` + `API ✅/❌`, Colab `🔥GPU:N`, and automatic **unclaimed `$0` onboarding** that links right back to Stage 1.<br>**日常多号状态栏盯盘**——若加了个 `$0` 未领新号，应用内直接弹窗引导回 Stage 1 一键安装前奏技能。 |
 
 ---
 
@@ -48,7 +57,8 @@ Inspired by [CodexBar](https://github.com/steipete/CodexBar), **Agy Bar** gives 
    - **Concise Account Pills**: Compact 3-character email prefix + plan tier pills (`swk Ultra20x`, `chi Pro 5x`).
    - **Pre-Discount Runway Estimation**: Simulates oldest-expiring-first burn across active grants against configured monthly VPS workloads to estimate true remaining months of runway.
 
-5. **Privacy-First Local Storage**
+5. **Built-In Unclaimed Perks Onboarding & Privacy-First Local Storage**
+   - **Closed-Loop Prelude Card**: Whenever you add an unclaimed `$0` account (or before binding your first account), **Agy Bar** automatically surfaces a **"🎁 还没领 GCP $300 + $100 赠金？"** card with 1-click **Copy Install Command**, **Copy Agent Starter Prompt**, and direct links to **[google-ai-perks-skill](https://github.com/alexs-stone/google-ai-perks-skill)** so new users can claim credits cleanly in Antigravity, Claude Code, or Codex CLI.
    - All account metadata and isolated browser profiles stay strictly on your Mac inside `~/Library/Application Support/AgyBar/` (`accounts.json` and `browser-profiles/<uuid>`), completely outside any git repository. Orphaned profiles and empty draft records are pruned automatically on startup.
 
 ---
@@ -56,7 +66,7 @@ Inspired by [CodexBar](https://github.com/steipete/CodexBar), **Agy Bar** gives 
 ### 📦 Installation
 
 #### Option A: Download Prebuilt Release (Recommended)
-1. Download **`AgyBar-macos.zip`** from [GitHub Releases](https://github.com/ffreedomfree/agy-bar/releases).
+1. Download **[AgyBar-macos.zip](https://github.com/alexs-stone/agy-bar/releases/latest/download/AgyBar-macos.zip)** (or browse [GitHub Releases](https://github.com/alexs-stone/agy-bar/releases)).
 2. Unzip and drag **`AgyBar.app`** into `/Applications/`.
 3. Launch **Agy Bar** (on first launch from GitHub, if Gatekeeper prompts, right-click `AgyBar.app` → **Open**, or run `xattr -dr com.apple.quarantine /Applications/AgyBar.app`).
 
@@ -64,24 +74,24 @@ Inspired by [CodexBar](https://github.com/steipete/CodexBar), **Agy Bar** gives 
 Requires only Apple Command Line Tools (`xcode-select --install`):
 
 ```bash
-git clone https://github.com/ffreedomfree/agy-bar.git
+git clone https://github.com/alexs-stone/agy-bar.git
 cd agy-bar
 chmod +x build.sh
 ./build.sh
 open build/AgyBar.app
 ```
 
-`./build.sh` compiles and runs all 13 native Swift unit test suites first, then builds `build/AgyBar.app` with an ad-hoc signature and generated `AppIcon.icns`.
+`./build.sh` compiles and runs all 14 native Swift unit test suites first, then builds `build/AgyBar.app` with an ad-hoc signature and generated `AppIcon.icns`.
 
 ---
 
-### 🔗 Companion Agent Skill
+### 🔗 Step 1 Prelude: Companion Agent Skill (`google-ai-perks-skill`)
 
-Pair **Agy Bar** with **[google-ai-perks-skill](https://github.com/ffreedomfree/google-ai-perks-skill)** — a bilingual cross-agent skill (compatible with Antigravity `agy`, Claude Code, and OpenAI Codex CLI) that walks you and your coding agent step-by-step through:
+Haven't claimed your perks yet? Start with Step 1 **[google-ai-perks-skill](https://github.com/alexs-stone/google-ai-perks-skill)** — a bilingual cross-agent skill (compatible with Antigravity `agy`, Claude Code, and OpenAI Codex CLI) that walks you and your coding agent step-by-step through:
 - Claiming **GCP $300 Free Trial** + monthly **Google Developer Program $100/$40/$10 Gen AI & Cloud credits**
 - Setting **$50/mo pre-discount budget guardrails** & provisioning a credit-covered **Tokyo `e2-medium` VPS** or **US Always Free `e2-micro`** with passwordless SSH
 - Managing **Colab 2,500 / 500 CU** (`colab run` / `colab stop`) and **Google Flow 25,000 CR/mo** safely
-- Configuring `agy`, `colab`, `gflow-cli`, and `gemini-api` CLIs
+- Configuring `agy`, `colab`, `gflow-cli`, and `gemini-api` CLIs — or click **`📋 复制安装命令`** / **`💬 复制唤醒词`** directly inside Agy Bar!
 
 ---
 
@@ -113,7 +123,8 @@ Pair **Agy Bar** with **[google-ai-perks-skill](https://github.com/ffreedomfree/
    - **紧凑账号胶囊标签**：自动生成「3 位邮箱前缀 + 订阅档位」短标签（如 `swk Ultra20x`、`chi Pro 5x`）。
    - **折前月耗续航推算**：按「最早到期优先消耗」模拟多笔赠金与当前 VPS 月耗，估算真实可稳定运行的月数（Runway）。
 
-5. **隐私优先的本地存储**
+5. **未领号前奏引导与隐私优先本地存储**
+   - **未领号自动引导闭环**：添加新账号检测到可用赠金为 `$0`（或尚未绑定账号）时，界面自动展示 **「🎁 还没领 GCP $300 + $100 赠金？（前奏引导）」** 卡片（底部栏 `🎁 领赠金 Skill` 与 `2026 范围速查` 窗口同样内置），支持一键 **`📋 复制安装命令`** 与 **`💬 复制唤醒词`** 跳转到 **[google-ai-perks-skill](https://github.com/alexs-stone/google-ai-perks-skill)**，直接让 Antigravity / Claude Code / Codex 手把手带你领齐权益并开好免密 VPS。
    - 所有账号数据与独立浏览器配置均保存在本地 `~/Library/Application Support/AgyBar/`（`accounts.json` 与 `browser-profiles/<uuid>`），绝不写入任何代码仓库；启动时自动清理空草稿与孤立浏览器目录。
 
 ---
@@ -121,7 +132,7 @@ Pair **Agy Bar** with **[google-ai-perks-skill](https://github.com/ffreedomfree/
 ### 📦 安装方式
 
 #### 方式一：下载预编译 Release（推荐）
-1. 前往 [GitHub Releases](https://github.com/ffreedomfree/agy-bar/releases) 下载 **`AgyBar-macos.zip`**。
+1. 直接下载 **[AgyBar-macos.zip](https://github.com/alexs-stone/agy-bar/releases/latest/download/AgyBar-macos.zip)**（或访问 [GitHub Releases](https://github.com/alexs-stone/agy-bar/releases)）。
 2. 解压后将 **`AgyBar.app`** 拖入 `/Applications/` 应用程序目录。
 3. 双击运行（若首次打开遇到 macOS Gatekeeper 提示，请右键 `AgyBar.app` → **打开**，或执行 `xattr -dr com.apple.quarantine /Applications/AgyBar.app`）。
 
@@ -129,24 +140,24 @@ Pair **Agy Bar** with **[google-ai-perks-skill](https://github.com/ffreedomfree/
 仅需安装 Apple Command Line Tools（`xcode-select --install`）：
 
 ```bash
-git clone https://github.com/ffreedomfree/agy-bar.git
+git clone https://github.com/alexs-stone/agy-bar.git
 cd agy-bar
 chmod +x build.sh
 ./build.sh
 open build/AgyBar.app
 ```
 
-`./build.sh` 会先编译并运行全部 13 组原生 Swift 单元测试，随后构建带图标与本地签名的 `build/AgyBar.app`。
+`./build.sh` 会先编译并运行全部 14 组原生 Swift 单元测试，随后构建带图标与本地签名的 `build/AgyBar.app`。
 
 ---
 
-### 🔗 配套 Agent Skill
+### 🔗 第一步前奏：配套 Agent 技能（`google-ai-perks-skill`）
 
-推荐配合 **[google-ai-perks-skill](https://github.com/ffreedomfree/google-ai-perks-skill)** 一起使用 —— 这是一套支持 Antigravity (`agy`)、Claude Code 与 OpenAI Codex CLI 的双语跨平台技能库，手把手协助你或你的 AI Agent 完成：
+还没领取 `$300 + $100` 权益？先从第一步前奏项目 **[google-ai-perks-skill](https://github.com/alexs-stone/google-ai-perks-skill)** 开始 —— 支持 Antigravity (`agy`)、Claude Code 与 OpenAI Codex CLI，手把手协助你完成：
 - 领取 **GCP $300 试用赠金** 与每月 **Google Developer Program $100/$40/$10 Gen AI & Cloud 赠金**
 - 配置 **$50/月折前预算告警**，并用赠金部署 **东京 `e2-medium` VPS** 或 **美区 Always Free `e2-micro`**（含免密 SSH）
 - 安全使用 **Colab 2,500 / 500 CU**（`colab run` / `colab stop`）与 **Google Flow 25,000 CR/月**
-- 一键配置 `agy`、`colab`、`gflow-cli` 与 `gemini-api` 等本地 CLI
+- 一键配置 `agy`、`colab`、`gflow-cli` 与 `gemini-api` 等本地 CLI（也可直接在 Agy Bar 底部或弹窗中点击 **`📋 复制安装命令`** / **`💬 复制唤醒词`** 一键发起）
 
 ---
 

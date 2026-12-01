@@ -14,18 +14,18 @@
 ![Bundle Size](https://img.shields.io/badge/App%20Size-~2.7%20MB%20(.app)%20%7C%20~1.2%20MB%20bin-1E64EC)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 
-[English](#-english) · [简体中文](#-简体中文) · [Step 1 Prelude (`Suck Google Dry · 吸干谷歌`)](https://github.com/alexs-stone/suck-google-dry)
+[English](#-english) · [简体中文](#-简体中文) · [Step 1 Prelude (`Milk Google · 薅干谷歌`)](https://github.com/alexs-stone/milk-google)
 
 </div>
 
 ---
 
-## 🧭 Two-Stage Ecosystem: Prelude → Monitor / 完整两步闭环：前奏吸干 → 状态栏盯盘
+## 🧭 Two-Stage Ecosystem: Prelude → Monitor / 完整两步闭环：前奏薅干 → 状态栏盯盘
 
 | Stage / 阶段 | Project / 项目 | What It Does / 定位与作用 |
 |---|---|---|
-| **Stage 1 · Prelude 🎁**<br>*(Claim & Setup / 吸干前奏)* | **[Suck Google Dry · 吸干谷歌](https://github.com/alexs-stone/suck-google-dry)** | **Haven't claimed your `$300` / `$100` credits or VPS yet?** Install `suck-google-dry` (`agy` / `claude` / `codex`) so your AI assistant guides you step-by-step through maxing out GCP `$300`, monthly `$100/$40/$10`, `$50/mo` budget alerts, Tokyo/US VPS + SSH, Colab & Flow.<br>**还没领权益或没开 VPS？** 先装「吸干谷歌」让 AI 手把手带你领齐用透并配齐防反撸护栏。 |
-| **Stage 2 · Daily Monitor 📊**<br>*(Current Repo 📍 / 当前盯盘工具)* | **[Agy Bar](https://github.com/alexs-stone/agy-bar)** | **Track every account cleanly in your macOS 14+ Menu Bar** — live `agy` quotas, multi-currency `$300/$100` credits, `2026-11-16` `VPS ✅/❌` + `API ✅/❌`, Colab `🔥GPU:N`, and automatic **unclaimed `$0` onboarding** that links right back to Stage 1.<br>**日常多号状态栏盯盘**——若加了个 `$0` 未领新号，应用内直接弹窗引导回 Stage 1 一键安装「吸干谷歌」。 |
+| **Stage 1 · Prelude 🎁**<br>*(Claim & Setup / 薅干前奏)* | **[Milk Google · 薅干谷歌](https://github.com/alexs-stone/milk-google)** | **Haven't claimed your `$300` / `$100` credits or VPS yet?** Install `milk-google` (`agy` / `claude` / `codex`) so your AI assistant guides you step-by-step through maxing out GCP `$300`, monthly `$100/$40/$10`, `$50/mo` budget alerts, Tokyo/US VPS + SSH, Colab & Flow.<br>**还没领权益或没开 VPS？** 先装「薅干谷歌」让 AI 手把手带你领齐用透并配齐防反撸护栏。 |
+| **Stage 2 · Daily Monitor 📊**<br>*(Current Repo 📍 / 当前盯盘工具)* | **[Agy Bar](https://github.com/alexs-stone/agy-bar)** | **Track every account cleanly in your macOS 14+ Menu Bar** — live `agy` quotas, multi-currency `$300/$100` credits, `2026-11-16` `VPS ✅/❌` + `API ✅/❌`, Colab `🔥GPU:N`, and automatic **unclaimed `$0` onboarding** that links right back to Stage 1.<br>**日常多号状态栏盯盘**——若加了个 `$0` 未领新号，应用内直接弹窗引导回 Stage 1 一键安装「薅干谷歌」。 |
 
 ---
 
@@ -58,7 +58,7 @@ Inspired by [CodexBar](https://github.com/steipete/CodexBar), **Agy Bar** gives 
    - **Pre-Discount Runway Estimation**: Simulates oldest-expiring-first burn across active grants against configured monthly VPS workloads to estimate true remaining months of runway.
 
 5. **Built-In Unclaimed Perks Onboarding & Privacy-First Local Storage**
-   - **Closed-Loop Prelude Card**: Whenever you add an unclaimed `$0` account (or before binding your first account), **Agy Bar** automatically surfaces a **"🎁 还没领 GCP $300 + $100 赠金？"** card with 1-click **Copy Install Command**, **Copy Agent Starter Prompt**, and direct links to **[Suck Google Dry · 吸干谷歌 (`suck-google-dry`)](https://github.com/alexs-stone/suck-google-dry)** so new users can max out credits cleanly in Antigravity, Claude Code, or Codex CLI.
+   - **Closed-Loop Prelude Card**: Whenever you add an unclaimed `$0` account (or before binding your first account), **Agy Bar** automatically surfaces a **"🎁 还没领 GCP $300 + $100 赠金？"** card with 1-click **Copy Install Command**, **Copy Agent Starter Prompt**, and direct links to **[Milk Google · 薅干谷歌 (`milk-google`)](https://github.com/alexs-stone/milk-google)** so new users can max out credits cleanly in Antigravity, Claude Code, or Codex CLI.
    - All account metadata and isolated browser profiles stay strictly on your Mac inside `~/Library/Application Support/AgyBar/` (`accounts.json` and `browser-profiles/<uuid>`), completely outside any git repository. Orphaned profiles and empty draft records are pruned automatically on startup.
 
 ---
@@ -85,9 +85,9 @@ open build/AgyBar.app
 
 ---
 
-### 🔗 Step 1 Prelude: Companion Agent Skill (`Suck Google Dry · 吸干谷歌`)
+### 🔗 Step 1 Prelude: Companion Agent Skill (`Milk Google · 薅干谷歌`)
 
-Haven't claimed your perks yet? Start with Step 1 **[Suck Google Dry (`suck-google-dry`)](https://github.com/alexs-stone/suck-google-dry)** — a bilingual cross-agent skill (compatible with Antigravity `agy`, Claude Code, and OpenAI Codex CLI) that walks you and your coding agent step-by-step through:
+Haven't claimed your perks yet? Start with Step 1 **[Milk Google (`milk-google`)](https://github.com/alexs-stone/milk-google)** — a bilingual cross-agent skill (compatible with Antigravity `agy`, Claude Code, and OpenAI Codex CLI) that walks you and your coding agent step-by-step through:
 - Claiming **GCP $300 Free Trial** + monthly **Google Developer Program $100/$40/$10 Gen AI & Cloud credits**
 - Setting **$50/mo pre-discount budget guardrails** & provisioning a credit-covered **Tokyo `e2-medium` VPS** or **US Always Free `e2-micro`** with passwordless SSH
 - Managing **Colab 2,500 / 500 CU** (`colab run` / `colab stop`) and **Google Flow 25,000 CR/mo** safely
@@ -124,7 +124,7 @@ Haven't claimed your perks yet? Start with Step 1 **[Suck Google Dry (`suck-goog
    - **折前月耗续航推算**：按「最早到期优先消耗」模拟多笔赠金与当前 VPS 月耗，估算真实可稳定运行的月数（Runway）。
 
 5. **未领号前奏引导与隐私优先本地存储**
-   - **未领号自动引导闭环**：添加新账号检测到可用赠金为 `$0`（或尚未绑定账号）时，界面自动展示 **「🎁 还没领 GCP $300 + $100 赠金？（前奏引导）」** 卡片（底部栏 `🎁 吸干谷歌 Skill` 与 `2026 范围速查` 窗口同样内置），支持一键 **`📋 复制安装命令`** 与 **`💬 复制唤醒词`** 跳转到 **[Suck Google Dry · 吸干谷歌 (`suck-google-dry`)](https://github.com/alexs-stone/suck-google-dry)**，直接让 Antigravity / Claude Code / Codex 手把手带你领齐权益并开好免密 VPS。
+   - **未领号自动引导闭环**：添加新账号检测到可用赠金为 `$0`（或尚未绑定账号）时，界面自动展示 **「🎁 还没领 GCP $300 + $100 赠金？（前奏引导）」** 卡片（底部栏 `🎁 薅干谷歌 Skill` 与 `2026 范围速查` 窗口同样内置），支持一键 **`📋 复制安装命令`** 与 **`💬 复制唤醒词`** 跳转到 **[Milk Google · 薅干谷歌 (`milk-google`)](https://github.com/alexs-stone/milk-google)**，直接让 Antigravity / Claude Code / Codex 手把手带你领齐权益并开好免密 VPS。
    - 所有账号数据与独立浏览器配置均保存在本地 `~/Library/Application Support/AgyBar/`（`accounts.json` 与 `browser-profiles/<uuid>`），绝不写入任何代码仓库；启动时自动清理空草稿与孤立浏览器目录。
 
 ---
@@ -151,9 +151,9 @@ open build/AgyBar.app
 
 ---
 
-### 🔗 第一步前奏：配套 Agent 技能（`Suck Google Dry · 吸干谷歌`）
+### 🔗 第一步前奏：配套 Agent 技能（`Milk Google · 薅干谷歌`）
 
-还没领取 `$300 + $100` 权益？先从第一步前奏项目 **[Suck Google Dry · 吸干谷歌 (`suck-google-dry`)](https://github.com/alexs-stone/suck-google-dry)** 开始 —— 支持 Antigravity (`agy`)、Claude Code 与 OpenAI Codex CLI，手把手协助你完成：
+还没领取 `$300 + $100` 权益？先从第一步前奏项目 **[Milk Google · 薅干谷歌 (`milk-google`)](https://github.com/alexs-stone/milk-google)** 开始 —— 支持 Antigravity (`agy`)、Claude Code 与 OpenAI Codex CLI，手把手协助你完成：
 - 领取 **GCP $300 试用赠金** 与每月 **Google Developer Program $100/$40/$10 Gen AI & Cloud 赠金**
 - 配置 **$50/月折前预算告警**，并用赠金部署 **东京 `e2-medium` VPS** 或 **美区 Always Free `e2-micro`**（含免密 SSH）
 - 安全使用 **Colab 2,500 / 500 CU**（`colab run` / `colab stop`）与 **Google Flow 25,000 CR/月**

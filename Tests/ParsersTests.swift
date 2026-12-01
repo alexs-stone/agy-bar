@@ -247,7 +247,7 @@ struct ParsersTestRunner {
         let combinedUSD = Parsers.computeMenuBarTotalVPSUSD(for: [acc1, euroAcc], now: fixedNow)
         assertTrue(combinedUSD > 690.0 && combinedUSD < 710.0, "Menu bar total should convert €257.47 + $400 into ~$700")
 
-        // 14. Test companion suck-google-dry (吸干谷歌) onboarding recommendation & alexs-stone URLs
+        // 14. Test companion milk-google (薅干谷歌) onboarding recommendation & alexs-stone URLs
         assertEqual(
             Parsers.shouldRecommendPerksSkill(for: acc1, now: fixedNow),
             false,
@@ -277,19 +277,19 @@ struct ParsersTestRunner {
         assertEqual(
             Parsers.shouldRecommendPerksSkill(for: unclaimedAcc, now: fixedNow),
             true,
-            "Account with $0 GCP monetary credits should trigger suck-google-dry onboarding even if Colab/Flow exist"
+            "Account with $0 GCP monetary credits should trigger milk-google onboarding even if Colab/Flow exist"
         )
         assertTrue(
-            CompanionSkillConfig.skillRepoURL.contains("alexs-stone/suck-google-dry"),
-            "Skill repo URL must reference alexs-stone/suck-google-dry"
+            CompanionSkillConfig.skillRepoURL.contains("alexs-stone/milk-google"),
+            "Skill repo URL must reference alexs-stone/milk-google"
         )
         assertTrue(
             CompanionSkillConfig.agyBarRepoURL.contains("alexs-stone/agy-bar"),
             "Agy Bar repo URL must reference alexs-stone"
         )
         assertTrue(
-            CompanionSkillConfig.installCommand.contains("github.com/alexs-stone/suck-google-dry.git"),
-            "Install command must point to alexs-stone/suck-google-dry"
+            CompanionSkillConfig.installCommand.contains("github.com/alexs-stone/milk-google.git"),
+            "Install command must point to alexs-stone/milk-google"
         )
 
         print("ALL 14 NATIVE SWIFT TEST SUITES PASSED!")

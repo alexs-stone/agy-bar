@@ -332,7 +332,7 @@ final class AppState: ObservableObject {
     func copySkillInstallCommand() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(CompanionSkillConfig.installCommand, forType: .string)
-        showToast("✅ 已复制「吸干谷歌」Skill 安装命令！终端运行后可让 Agy/Claude/Codex 指导领取")
+        showToast("✅ 已复制「薅干谷歌」Skill 安装命令！终端运行后可让 Agy/Claude/Codex 指导领取")
     }
 
     func copySkillStarterPrompt() {
@@ -848,16 +848,16 @@ struct MenuBarPopoverView: View {
                     state.copySkillStarterPrompt()
                 }
                 Divider()
-                Button("📖 打开 Suck Google Dry（吸干谷歌）仓库 ↗") {
+                Button("📖 打开 Milk Google（薅干谷歌）仓库 ↗") {
                     state.openSkillGuideRepo()
                 }
             } label: {
-                Label("吸干谷歌 Skill", systemImage: "gift")
+                Label("薅干谷歌 Skill", systemImage: "gift")
                     .font(.system(size: 11.5))
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("还没领满 $300 + $100 赠金？安装前奏技能「吸干谷歌 · Suck Google Dry」让 AI 指导领齐")
+            .help("还没领满 $300 + $100 赠金？安装前奏技能「薅干谷歌 · Milk Google」让 AI 指导领齐")
 
             Spacer()
 
@@ -897,7 +897,7 @@ struct PerksPreludeCalloutView: View {
             Text(title)
                 .font(.system(size: compact ? 11.5 : 12, weight: .semibold))
                 .foregroundStyle(.primary)
-            Text("配套前奏技能「吸干谷歌 · Suck Google Dry」支持 Antigravity / Claude Code / Codex 手把手带你领齐 $300 试用金、每月 $100/$40 赠金、Colab 算力并开通免密 VPS。")
+            Text("配套前奏技能「薅干谷歌 · Milk Google」支持 Antigravity / Claude Code / Codex 手把手带你领齐 $300 试用金、每月 $100/$40 赠金、Colab 算力并开通免密 VPS。")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -936,7 +936,7 @@ struct ScopeMatrixWindowView: View {
                     .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
 
                 PerksPreludeCalloutView(
-                    title: "🧭 Step 1 前奏技能「吸干谷歌 · Suck Google Dry」：还没领赠金或没配免密 VPS？",
+                    title: "🧭 Step 1 前奏技能「薅干谷歌 · Milk Google」：还没领赠金或没配免密 VPS？",
                     compact: false,
                     onCopyInstall: { state.copySkillInstallCommand() },
                     onCopyPrompt: { state.copySkillStarterPrompt() },

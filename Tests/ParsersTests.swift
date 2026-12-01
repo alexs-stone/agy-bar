@@ -2,6 +2,171 @@ import Foundation
 
 @main
 struct ParsersTestRunner {
+    static func runAuditRegressions() {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        let now = df.date(from: "2026-12-02")!
+        var failures = 0
+        var checks = 0
+        func check(_ condition: Bool, _ message: String) {
+            checks += 1
+            if !condition { failures += 1; print("FAIL audit: \(message)") }
+        }
+        func near(_ actual: Double?, _ expected: Double, _ message: String) {
+            check(actual.map { abs($0 - expected) < 0.001 } ?? false, "\(message): got \(String(describing: actual)), expected \(expected)")
+        }
+        func credit(_ id: String, _ amount: Double, currency: String = "USD", expires: String = "") -> CreditBucket {
+            CreditBucket(id: id, kind: .gcpFreeTrial, label: id, remaining: amount,
+                         total: amount, currency: currency, expiresAt: expires, note: "")
+        }
+        func account(_ credits: [CreditBucket], burn: Double = 100) -> GoogleAccountRecord {
+            GoogleAccountRecord(id: UUID(), alias: "Audit", email: "audit@example.invalid", plan: "",
+                billingAccountId: "audit", projectId: "", trialUpgraded: false,
+                monthlyBenefitActionRequired: false, lastWebSyncAt: "", credits: credits,
+                workloads: [WorkloadItem(id: "vm", name: "vm", region: "", externalIP: "", monthlyCostUSD: burn)])
+        }
+
+        for value in [0, 9, 10] {
+            for suffix in ["", "Resets Dec 23 at 11:47 PM"] {
+                near(Parsers.parseFlowCreditsFromText("\(value) Google Flow credits\(suffix)", now: now)?.remaining,
+                     Double(value), "Flow \(value) with suffix '\(suffix)'")
+            }
+        }
+        check(Parsers.parseFlowCreditsFromText("Google Flow creditsResets Dec 23 at 11:47 PM", now: now) == nil,
+              "Reset day must not become a balance")
+        near(Parsers.parseFlowCreditsFromText("AI credits: 9", now: now)?.remaining, 9, "Explicit balance after label")
+
+        let aliases = [("$", "USD"), ("€", "EUR"), ("£", "GBP"), ("HK$", "HKD"),
+                       ("NT$", "TWD"), ("CA$", "CAD"), ("A$", "AUD"), ("S$", "SGD"),
+                       ("CNY", "CNY"), ("JPY", "JPY"), ("¥", "XXX")]
+        for (legacy, iso) in aliases {
+            check(Parsers.extractCurrencyAmounts(in: "\(legacy) 100.00").first?.currency == iso, "Parse ISO identity for \(legacy)")
+            let fixture: [String: Any] = ["id": "legacy", "kind": "gcp_free_trial", "label": "Legacy",
+                "remaining": 100, "total": 100, "currency": legacy, "expiresAt": "", "note": ""]
+            let data = try! JSONSerialization.data(withJSONObject: fixture)
+            let decoded = try! JSONDecoder().decode(CreditBucket.self, from: data)
+            check(decoded.currency == iso, "Migrate legacy \(legacy) to \(iso)")
+            let encoded = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as! [String: Any]
+            check(encoded["currency"] as? String == iso, "Persist ISO \(iso)")
+        }
+        for code in ["USD", "EUR", "CNY", "JPY"] {
+            check(Parsers.extractCurrencyAmounts(in: "\(code)100.00").first?.currency == code,
+                  "ISO currency adjacent to amount remains supported: \(code)")
+        }
+        check(Parsers.extractCurrencyAmounts(in: "Dec 23 at 11:47 PM").isEmpty, "Date tokens are not money")
+        let mixed = account([credit("usd", 100), credit("eur", 100, currency: "EUR")])
+        let mixedSummary = Parsers.computeSummary(for: mixed, now: now)
+        near(mixedSummary.usdForVPS, 216.5, "Mixed currencies converted per bucket")
+        near(mixedSummary.usdTotal, 216.5, "Mixed total is USD")
+        near(Parsers.computeMenuBarTotalVPSUSD(for: [mixed], now: now), 216.5, "Menu total converts exactly once")
+        let euro = account([credit("eur", 100, currency: "EUR")])
+        near(Parsers.computeSummary(for: euro, now: now).vpsRunwayMonths, 1.2, "EUR versus USD burn")
+        for unknown in ["¥", "XXX", "ZZZ", "CHF"] {
+            let summary = Parsers.computeSummary(for: account([credit("unknown", 100, currency: unknown)]), now: now)
+            near(summary.usdForVPS, 0, "Unknown FX \(unknown) excluded from USD coverage")
+            check(summary.vpsRunwayMonths == nil || summary.vpsRunwayMonths == 0, "Unknown FX cannot fund runway")
+        }
+
+        let overlap = Parsers.computeSummary(for: account([
+            credit("a", 50, expires: "2026-12-17"), credit("b", 50, expires: "2026-12-17")
+        ]), now: now)
+        near(overlap.vpsRunwayMonths, 0.5, "Overlapping expiry uses one spending timeline")
+        near(overlap.projectedTrialUnusedUSD, 50, "Overlapping leftover is counted")
+        let staggeredCredits = [credit("late", 100, expires: "2027-01-01"), credit("early", 100, expires: "2026-12-17")]
+        let staggered = Parsers.computeSummary(for: account(staggeredCredits), now: now)
+        near(staggered.vpsRunwayMonths, 1, "Staggered expiry runway")
+        near(staggered.projectedTrialUnusedUSD, 100, "Staggered expiry leftover")
+        check(staggered == Parsers.computeSummary(for: account(staggeredCredits.reversed()), now: now), "Grant input order must not matter")
+        let continuing = Parsers.computeSummary(for: account([
+            credit("early", 100, expires: "2026-12-17"), credit("ongoing", 100)
+        ]), now: now)
+        near(continuing.vpsRunwayMonths, 1.5, "Nonexpiring grant continues after expiry")
+        near(continuing.projectedTrialUnusedUSD, 50, "Early leftover despite later coverage")
+        let partial = Parsers.computeSummary(for: account([
+            credit("early", 20, expires: "2026-12-05"), credit("later", 80, expires: "2026-12-11")
+        ]), now: now)
+        near(partial.vpsRunwayMonths, 0.3, "Staggered partial-month windows cannot overlap")
+        near(partial.projectedTrialUnusedUSD, 70, "Partial-month leftovers share one burn budget")
+        let mixedExpiry = Parsers.computeSummary(for: account([
+            credit("eur", 100, currency: "EUR", expires: "2026-12-17"),
+            credit("unknown", 100, currency: "¥", expires: "2026-12-17")
+        ]), now: now)
+        near(mixedExpiry.vpsRunwayMonths, 0.5, "Converted expiry runway excludes unknown FX")
+        near(mixedExpiry.projectedTrialUnusedUSD, 66.5, "Unused credit is converted USD, not native currency")
+        let boundary = Parsers.computeSummary(for: account([
+            credit("today", 50, expires: "2026-12-02"), credit("yesterday", 50, expires: "2026-12-01")
+        ]), now: now)
+        near(boundary.vpsRunwayMonths, 0, "Expiry day has no assumed spending window")
+        near(boundary.projectedTrialUnusedUSD, 50, "Expiry-day unspent amount")
+        check(Parsers.computeSummary(for: account([credit("a", 100)], burn: 0), now: now).vpsRunwayMonths == nil,
+              "No burn does not imply a finite runway")
+
+        for name in ["Promotional credit", "Startup credit", "Google Cloud credit", "Google Developer Program bonus"] {
+            let rows = Parsers.parseGCPCreditsText("---STRUCTURED-ROWS---\n\(name)\n$50.00\n$100.00\n2026-12-01\n2027-01-01")
+            check(rows.first?.kind.rawValue == "gcp_other_credit", "Generic \(name) is not monthly")
+            check(rows.first?.label == name, "Preserve original \(name) label")
+            check(rows.first?.kind.coversVPS == false && rows.first?.kind.coversGeminiAPI == false, "Unknown scope is not confirmed coverage")
+            near(Parsers.computeSummary(for: account(rows), now: now).usdForVPS, 0, "Generic credit excluded from VPS runway")
+            near(Parsers.computeSummary(for: account(rows), now: now).usdTotal, 50, "Generic credit remains in monetary total")
+            check(!rows[0].kind.showsMonetaryScopePills, "Unknown scope must not show confirmed coverage pills")
+            check(!rows[0].kind.validitySummary(.en).contains("12 months"), "Generic credit has no invented lifetime")
+        }
+        for name in ["Google Developer Program premium benefit - CREDIT_TYPE_MONTHLY", "Monthly Gen AI & Cloud credits"] {
+            let rows = Parsers.parseGCPCreditsText("---STRUCTURED-ROWS---\n\(name)\n$50.00\n$100.00")
+            check(rows.first?.kind == .gdpMonthlyCredit, "Explicit monthly identifier recognized")
+        }
+        let inlinePromo = Parsers.parseGCPCreditsText("---STRUCTURED-ROWS---\nStartup credit - My Grant · Available · $50.00 · $100.00")
+        check(inlinePromo.first?.label == "Startup credit - My Grant", "Preserve name from inline row")
+        check(mixedSummary.usesEstimatedFX, "Static FX is labeled estimated")
+        let unknownSummary = Parsers.computeSummary(for: account([credit("unknown", 100, currency: "¥")]), now: now)
+        check(unknownSummary.unconvertedCurrencies == ["XXX"], "Unknown currency remains visible as excluded")
+        check(CurrencyNormalizer.approximateUSD(100, currency: "¥") == nil, "Ambiguous yen has no guessed FX")
+        near(CurrencyNormalizer.approximateUSD(100, currency: "CNY"), 14, "CNY has its own estimated rate")
+        near(CurrencyNormalizer.approximateUSD(100, currency: "JPY"), 0.67, "JPY has its own estimated rate")
+        check(credit("eur", 100, currency: "EUR").currencySymbol == "€", "Display symbol is separate from stored ISO")
+        check(mixedSummary.currencySymbol == "$", "USD summary has clean display symbol")
+        var mutable = credit("mutable", 100)
+        mutable.currency = "€"
+        check(mutable.currency == "EUR", "Currency mutation remains canonical")
+        var legacyJSON = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(mutable)) as! [String: Any]
+        legacyJSON.removeValue(forKey: "currency")
+        let missingCurrency = try! JSONDecoder().decode(CreditBucket.self, from: JSONSerialization.data(withJSONObject: legacyJSON))
+        check(missingCurrency.currency == "XXX", "Missing currency is unknown, not assumed USD")
+
+        var selected = account([CreditBucket(id: "cu", kind: .colabCU, label: "Colab", remaining: 120, total: 200, expiresAt: "", note: "")])
+        selected.email = "a.udit+selected@googlemail.com"
+        let live = ColabLiveSnapshot(fetchedAt: now, email: "AUDIT@gmail.com", balanceCU: 42, usageRatePerHour: 0, activeAssignments: 0, errorMessage: nil)
+        near(Parsers.accountColabBalance(account: selected, live: live, now: now), 42, "Matching canonical email may use live CU")
+        var otherLive = live
+        otherLive.email = "other@gmail.com"
+        near(Parsers.accountColabBalance(account: selected, live: otherLive, now: now), 120, "Other account live CU never leaks")
+        otherLive.email = nil
+        near(Parsers.accountColabBalance(account: selected, live: otherLive, now: now), 120, "Missing live identity uses own CU")
+        otherLive = live
+        otherLive.balanceCU = 0
+        near(Parsers.accountColabBalance(account: selected, live: otherLive, now: now), 0, "Matching zero live balance is valid")
+        otherLive.errorMessage = "unavailable"
+        near(Parsers.accountColabBalance(account: selected, live: otherLive, now: now), 120, "Failed live source uses own CU")
+        near(Parsers.accountColabBalance(account: selected, live: nil, now: now), 120, "No live source uses own CU")
+        selected.credits[0].expiresAt = "2026-12-01"
+        near(Parsers.accountColabBalance(account: selected, live: nil, now: now), 0, "Own CU fallback excludes expired buckets")
+        selected.email = ""
+        otherLive.email = ""
+        otherLive.errorMessage = nil
+        otherLive.balanceCU = 500
+        near(Parsers.accountColabBalance(account: selected, live: otherLive, now: now), 0, "Empty identities never match")
+
+        let legacyAccount = try! JSONEncoder().encode(selected)
+        check((try! JSONDecoder().decode(GoogleAccountRecord.self, from: legacyAccount)).syncIssues == nil,
+              "Account without syncIssues decodes compatibly")
+        selected.syncIssues = ["GCP: stale"]
+        let persisted = try! JSONDecoder().decode(GoogleAccountRecord.self, from: JSONEncoder().encode(selected))
+        check(persisted.syncIssues == selected.syncIssues, "Source issues survive account persistence")
+        print("AUDIT REGRESSIONS: \(checks - failures)/\(checks) passed")
+        if failures > 0 { exit(1) }
+    }
+
     static func assertEqual<T: Equatable>(_ a: T, _ b: T, _ msg: String) {
         if a != b {
             fputs("FAIL: \(msg) | got=\(a) expected=\(b)\n", stderr)
@@ -17,6 +182,7 @@ struct ParsersTestRunner {
     }
 
     static func main() {
+        runAuditRegressions()
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "yyyy-MM-dd"
@@ -222,7 +388,7 @@ struct ParsersTestRunner {
         let euroParsed = Parsers.parseGCPCreditsText(euroDOMText)
         assertEqual(euroParsed.count, 1, "Should parse 1 active Euro credit and skip 中文 已过期 row")
         assertEqual(euroParsed[0].kind, .gcpFreeTrial, "Euro Welcome credit must classify as gcpFreeTrial")
-        assertEqual(euroParsed[0].currency, "€", "Euro credit currency symbol must be preserved")
+        assertEqual(euroParsed[0].currency, "EUR", "Euro credit must store its ISO currency code")
         assertEqual(euroParsed[0].remaining, 257.47, "Euro remaining amount")
         assertEqual(euroParsed[0].total, 257.47, "Euro total amount")
         assertEqual(euroParsed[0].expiresAt, "2026-12-19", "Euro expiry date")
@@ -241,8 +407,8 @@ struct ParsersTestRunner {
             workloads: []
         )
         let euroSummary = Parsers.computeSummary(for: euroAcc, now: fixedNow)
-        assertEqual(euroSummary.primaryCurrency, "€", "Account summary primaryCurrency should be €")
-        assertEqual(euroSummary.usdForVPS, 257.47, "Account summary VPS amount should stay in native €")
+        assertEqual(euroSummary.primaryCurrency, "USD", "Account summary monetary fields are USD")
+        assertEqual(euroSummary.usdForVPS, 299.95, "Euro balance is converted before aggregation")
 
         let combinedUSD = Parsers.computeMenuBarTotalVPSUSD(for: [acc1, euroAcc], now: fixedNow)
         assertTrue(combinedUSD > 690.0 && combinedUSD < 710.0, "Menu bar total should convert €257.47 + $400 into ~$700")
@@ -327,6 +493,166 @@ struct ParsersTestRunner {
             "Always Free VPS right badge should show permanent $0/mo"
         )
 
-        print("ALL 15 NATIVE SWIFT TEST SUITES PASSED!")
+        // 16. Test Antigravity Quota Reset Detection (zero false alarms on startup / burn, accurate reset trigger)
+        let t0 = ISO8601DateFormatter().date(from: "2026-12-01T10:00:00Z")!
+        let t1 = ISO8601DateFormatter().date(from: "2026-12-01T11:06:00Z")!
+        let snapBefore = AntigravityQuotaSnapshot(
+            fetchedAt: t0,
+            buckets: [
+                QuotaBucket(id: "gemini-5h", groupName: "Gemini", name: "5h", window: "5h", remainingFraction: 0.78, resetTimeISO: "2026-12-01T11:04:33Z", descriptionText: ""),
+                QuotaBucket(id: "gemini-weekly", groupName: "Gemini", name: "weekly", window: "weekly", remainingFraction: 0.986, resetTimeISO: "2026-12-08T06:04:33Z", descriptionText: ""),
+                QuotaBucket(id: "3p-5h", groupName: "3P", name: "5h", window: "5h", remainingFraction: 0.80, resetTimeISO: "2026-12-01T13:01:03Z", descriptionText: "")
+            ],
+            errorMessage: nil
+        )
+        assertEqual(
+            Parsers.detectQuotaResets(previous: nil, current: snapBefore),
+            [],
+            "Initial app launch must NEVER trigger a false reset chime"
+        )
+        let snapConsumedMore = AntigravityQuotaSnapshot(
+            fetchedAt: t1,
+            buckets: [
+                QuotaBucket(id: "gemini-5h", groupName: "Gemini", name: "5h", window: "5h", remainingFraction: 0.65, resetTimeISO: "2026-12-01T11:04:33Z", descriptionText: ""),
+                QuotaBucket(id: "gemini-weekly", groupName: "Gemini", name: "weekly", window: "weekly", remainingFraction: 0.980, resetTimeISO: "2026-12-08T06:04:33Z", descriptionText: ""),
+                QuotaBucket(id: "3p-5h", groupName: "3P", name: "5h", window: "5h", remainingFraction: 0.72, resetTimeISO: "2026-12-01T13:01:03Z", descriptionText: "")
+            ],
+            errorMessage: nil
+        )
+        assertEqual(
+            Parsers.detectQuotaResets(previous: snapBefore, current: snapConsumedMore),
+            [],
+            "Downward quota consumption must not trigger reset chime"
+        )
+        let snapRefreshed = AntigravityQuotaSnapshot(
+            fetchedAt: t1,
+            buckets: [
+                QuotaBucket(id: "gemini-5h", groupName: "Gemini", name: "5h", window: "5h", remainingFraction: 1.0, resetTimeISO: "2026-12-01T16:04:33Z", descriptionText: ""),
+                QuotaBucket(id: "gemini-weekly", groupName: "Gemini", name: "weekly", window: "weekly", remainingFraction: 0.986, resetTimeISO: "2026-12-08T06:04:33Z", descriptionText: ""),
+                QuotaBucket(id: "3p-5h", groupName: "3P", name: "5h", window: "5h", remainingFraction: 0.95, resetTimeISO: "2026-12-01T18:01:03Z", descriptionText: "")
+            ],
+            errorMessage: nil
+        )
+        assertEqual(
+            Parsers.detectQuotaResets(previous: snapBefore, current: snapRefreshed),
+            ["Gemini 5小时配额", "Claude / GPT 5小时配额"],
+            "Should detect both full 100% reset and substantial (+15%) replenishment while ignoring already-near-full weekly bucket"
+        )
+
+        // 17. Test macOS System Glass Reset Sound Engine
+        @MainActor func checkGlassSound() {
+            assertTrue(QuotaSoundPlayer.canLoadSystemGlass(), "macOS System Glass sound (/System/Library/Sounds/Glass.aiff) must be loadable")
+        }
+        MainActor.assumeIsolated { checkGlassSound() }
+
+        // 18. Test backward-compatible WorkloadItem JSON decoding, hardware spec inference & region labels
+        let legacyWorkloadJSON = """
+        {"id":"wl-demo","name":"demo-tokyo-vps (e2-medium 2C4G)","region":"asia-northeast1-b","externalIP":"203.0.113.10","monthlyCostUSD":32.94}
+        """
+        let decodedWL = try! JSONDecoder().decode(WorkloadItem.self, from: Data(legacyWorkloadJSON.utf8))
+        assertEqual(decodedWL.cleanDisplayName, "demo-tokyo-vps", "Should strip parenthetical spec suffix for clean card header")
+        assertEqual(decodedWL.resolvedSpecHeadline, "e2-medium · 2C / 4G / 30G 标准盘", "Should infer e2-medium 2C/4G/30G spec from legacy name")
+        assertEqual(decodedWL.resolvedSpecHeadline(.en), "e2-medium · 2C / 4G / 30G HDD", "English workload spec localization")
+        assertEqual(decodedWL.resolvedRegionLabel, "东京 asia-northeast1-b", "Should map asia-northeast1-b to 东京")
+        assertEqual(decodedWL.resolvedRegionLabel(.en), "Tokyo asia-northeast1-b", "Should map asia-northeast1-b to Tokyo in English")
+        assertEqual(decodedWL.resolvedSSHCommand, "ssh 203.0.113.10", "Should fall back to ssh <IP> when sshCommand is empty")
+        assertEqual(decodedWL.isAlwaysFree, false, "Paid/credit-covered VPS must not be marked isAlwaysFree")
+
+        let freeWL = WorkloadItem(
+            id: "wl-free",
+            name: "demo-us-free (e2-micro Always Free)",
+            region: "us-west1-b",
+            externalIP: "203.0.113.20",
+            monthlyCostUSD: 0,
+            machineSpec: "",
+            sshCommand: "ssh demo-us-free",
+            note: "Ubuntu 24.04 · 2GB Swap"
+        )
+        assertEqual(freeWL.cleanDisplayName, "demo-us-free", "Should strip parenthetical suffix on free VPS")
+        assertEqual(freeWL.resolvedSpecHeadline, "e2-micro · 2C / 1G / 30G 标准盘", "Should infer e2-micro spec")
+        assertEqual(freeWL.resolvedRegionLabel, "美西俄勒冈 us-west1-b", "Should map us-west1-b to 美西俄勒冈")
+        assertEqual(freeWL.resolvedRegionLabel(.en), "US Oregon us-west1-b", "Should map us-west1-b to US Oregon in English")
+        assertEqual(freeWL.resolvedSSHCommand, "ssh demo-us-free", "Should prefer explicit ssh alias command")
+        assertEqual(freeWL.isAlwaysFree, true, "$0 workload must be marked isAlwaysFree")
+
+        // 19. Test 3-Skin System + Appearance Mode (Auto/Light/Dark) + Bilingual ZH/EN Labels
+        assertEqual(AppSkin.allCases, [.rings, .editorial, .cockpit], "All 3 native SwiftUI skins must be registered")
+        assertEqual(AppSkin.rings.label(.zh), "健康环", "Concise ZH label for Rings")
+        assertEqual(AppSkin.rings.label(.en), "Rings", "Concise EN label for Rings")
+        assertEqual(AppSkin.editorial.label(.zh), "瑞士极简", "Concise ZH label for Editorial")
+        assertEqual(AppSkin.editorial.label(.en), "Minimal", "Concise EN label for Editorial")
+        assertEqual(AppSkin.cockpit.label(.zh), "晶透座舱", "Concise ZH label for Cockpit")
+        assertEqual(AppSkin.cockpit.label(.en), "Cockpit", "Concise EN label for Cockpit")
+        assertEqual(AppAppearanceMode.light.title(.zh), "浅色", "ZH Light label")
+        assertEqual(AppAppearanceMode.dark.title(.en), "Dark", "EN Dark label")
+        assertEqual(AppLanguage.zh.toggled, .en, "Language toggle zh -> en")
+        assertEqual(AppLanguage.en.toggled, .zh, "Language toggle en -> zh")
+
+        // 20. Test Global Extra Reset Radar & Community Prayer Parser (antigravityreset.com)
+        let sampleStateJSON = """
+        {
+          "events": [
+            {"id":"2127648858826223888","announcedAt":"2026-12-01T06:19:52.000Z","sourceUrl":"https://x.com/_mohansolo/status/2127648858826223888","text":"Resetting Gemini quota on AGY for all users 🚀\\n\\nKeep swarming with Neon 🐝","product":"Antigravity","author":"_mohansolo","models":["Gemini"],"verified":true},
+            {"id":"2125851902009311306","announcedAt":"2026-11-26T07:19:24.000Z","sourceUrl":"https://x.com/_mohansolo/status/2125851902009311306","text":"Resetting Gemini quota for Thanksgiving!","product":"Antigravity","author":"_mohansolo","models":["Gemini"],"verified":true},
+            {"id":"2124960419429458207","announcedAt":"2026-11-23T20:16:58.000Z","sourceUrl":"https://x.com/_mohansolo/status/2124960419429458207","text":"Upgrading models across tiers!","product":"Antigravity","author":"_mohansolo","models":["Gemini"],"verified":true},
+            {"id":"2124070033534161407","announcedAt":"2026-11-21T09:18:53.000Z","sourceUrl":"https://x.com/_mohansolo/status/2124070033534161407","text":"Caching +22%","product":"Antigravity","author":"_mohansolo","models":["Gemini"],"verified":true},
+            {"id":"2122836883877347836","announcedAt":"2026-11-17T23:38:48.000Z","sourceUrl":"https://x.com/_mohansolo/status/2122836883877347836","text":"Turning 1, all models!","product":"Antigravity","author":"_mohansolo","models":[],"verified":true},
+            {"id":"2121380918355234957","announcedAt":"2026-11-13T23:13:18.000Z","sourceUrl":"https://x.com/_mohansolo/status/2121380918355234957","text":"Relentless shipping","product":"Antigravity","author":"_mohansolo","models":["Gemini"],"verified":true},
+            {"id":"2118855362518675720","announcedAt":"2026-11-06T23:57:39.000Z","sourceUrl":"https://x.com/_mohansolo/status/2118855362518675720","text":"Gemini and Argon","product":"Antigravity","author":"_mohansolo","models":["Gemini","Argon"],"verified":true},
+            {"id":"2111220356178751860","announcedAt":"2026-10-16T22:18:52.000Z","sourceUrl":"https://x.com/_mohansolo/status/2111220356178751860","text":"Keep building!","product":"Antigravity","author":"_mohansolo","models":["Gemini","Argon"],"verified":true}
+          ],
+          "monitor": {"state":"stale","intervalSeconds":240}
+        }
+        """
+        let samplePrayersJSON = """
+        {"eventId":"2127648858826223888","count":2035,"countries":[{"country":"US","count":494},{"country":"IT","count":250},{"country":"ID","count":232},{"country":"JP","count":157},{"country":"TW","count":142},{"country":"SG","count":60}],"dailyUsed":1,"resetsAt":"2026-12-02T00:00:00.000Z"}
+        """
+        let checkTime = ISO8601DateFormatter().date(from: "2026-12-01T15:50:00Z")!
+        let globalSnap = GlobalResetParser.parseSnapshot(
+            stateData: Data(sampleStateJSON.utf8),
+            prayersData: Data(samplePrayersJSON.utf8),
+            now: checkTime
+        )
+        assertTrue(globalSnap != nil, "Must parse antigravityreset.com state + prayers JSON")
+        assertEqual(globalSnap?.recordedCount, 8, "Should parse all 8 verified reset events")
+        assertEqual(globalSnap?.lastIntervalDays, 5.0, "Last interval between Nov 26 and Dec 1 should be 5.0d")
+        assertEqual(globalSnap?.avgIntervalDays, 6.5, "Mean interval across 8 recorded resets should be 6.5d")
+        assertEqual(globalSnap?.prayerCount, 2035, "Global prayer count should parse 2035")
+        assertEqual(globalSnap?.totalRegions, 6, "Total regions in sample should be 6")
+        assertEqual(globalSnap?.topCountries.count, 5, "Top countries should cap at 5")
+        assertEqual(globalSnap?.topCountries.first?.flagEmoji, "🇺🇸", "US should render 🇺🇸 flag")
+        assertEqual(GlobalResetParser.flagEmoji(forCountryCode: "JP"), "🇯🇵", "JP should render 🇯🇵 flag")
+        assertEqual(GlobalResetParser.flagEmoji(forCountryCode: "invalid"), "", "Invalid country code should return empty string")
+        assertEqual(globalSnap?.elapsedShortText(now: checkTime, lang: .zh), "9h前", "Elapsed ~9.5h should format as 9h前 in ZH")
+        assertEqual(globalSnap?.elapsedShortText(now: checkTime, lang: .en), "9h ago", "Elapsed ~9.5h should format as 9h ago in EN")
+        assertEqual(globalSnap?.isResetWindowHot(now: checkTime), false, "9.5h elapsed vs 6.5d avg must not be marked hot")
+        let sixDaysLater = checkTime.addingTimeInterval(5.5 * 86400)
+        assertEqual(globalSnap?.isResetWindowHot(now: sixDaysLater), true, "~5.9d elapsed vs 6.5d avg should mark reset window hot")
+        assertEqual(globalSnap?.events[4].modelsBadge(.zh), "全模型", "Empty models array should display 全模型")
+        assertEqual(globalSnap?.events[4].modelsBadge(.en), "All Models", "Empty models array should display All Models in EN")
+
+        // First-launch safety: nil previousSeenEventId must NEVER false-trigger celebration
+        assertTrue(
+            GlobalResetParser.detectNewGlobalReset(previousSeenEventId: nil, current: globalSnap!) == nil,
+            "Initial install must not false-trigger global reset celebration"
+        )
+        assertTrue(
+            GlobalResetParser.detectNewGlobalReset(previousSeenEventId: "2127648858826223888", current: globalSnap!) == nil,
+            "Unchanged eventId must not re-trigger celebration"
+        )
+        let detectedNew = GlobalResetParser.detectNewGlobalReset(
+            previousSeenEventId: "2125851902009311306",
+            previousSeenDate: ISO8601DateFormatter().date(from: "2026-11-26T07:19:24Z"),
+            current: globalSnap!
+        )
+        assertEqual(detectedNew?.id, "2127648858826223888", "Newer eventId must trigger global reset celebration")
+        assertEqual(
+            GlobalResetService.originHeaderValue,
+            "https://antigravityreset.com",
+            "RFC 6454 Origin header must NOT contain a trailing slash"
+        )
+        assertTrue(!GlobalResetService.originHeaderValue.hasSuffix("/"), "Origin header must never end with /")
+
+        print("ALL 20 NATIVE SWIFT TEST SUITES PASSED!")
     }
 }

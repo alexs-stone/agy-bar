@@ -35,13 +35,19 @@ Inspired by [CodexBar](https://github.com/steipete/CodexBar), **Agy Bar** gives 
 
 ### ✨ Features
 
-1. **Ultra-Lightweight Native macOS 14+ Menu Bar App**
-   - Built with pure `SwiftUI` + `AppKit` (`swiftc -O`, zero third-party packages, no Node.js, no Electron): **~2.7 MB `.app` bundle / ~1.2 MB native binary**.
-   - **Dynamic Menu Bar Icon**: Custom template icon rendered in AppKit featuring a parabolic **"A" arch** paired with a **live Antigravity weekly quota progress bar** directly underneath, plus deduplicated multi-account USD total and active GPU warning indicator (`🔥GPU:N`).
+1. **Ultra-Lightweight Native macOS 14+ Menu Bar App (3 Skins · Auto/Light/Dark · Bilingual ZH/EN)**
+   - Built with pure `SwiftUI` + `AppKit` (`swiftc -O`, zero third-party packages, no Node.js, no Electron).
+   - **3 Live-Switchable Native Skins + Skin-Adaptive Menu Bar Icons**:
+     - **Rings (`健康环`)**: Concentric dual 360° Apple Fitness rings (`Gemini` & `Claude·GPT`) + Control Center frosted grouping + concentric ring template icon in the menu bar.
+     - **Minimal (`瑞士极简`)**: Warm Porcelain / Matte Graphite hairline ledger + 4-up 240° 25-tick Braun/Nomos precision watch dials + fine 240° dial-A template icon in the menu bar.
+     - **Cockpit (`晶透座舱`)**: 4-node orbital mini-ring dock + macOS-Storage-style proportional `$300/$100` credit bar + specular VPS server blades + classic parabolic `"A"` arch icon in the menu bar.
+   - **Instant Theme & Language Switching**: 1-click **Auto / Light / Dark** appearance toggle and built-in **简体中文 ↔ English** full-UI localization.
 
-2. **Live Local CLI Probes (Zero-Token, Auto-Refreshed Every 5 Minutes)**
-   - **Antigravity (`agy`)**: Executes `AGY_CLI_DISABLE_AUTO_UPDATE=true agy -p "/usage" --output-format json` to read live 5-hour and weekly quota windows with exact reset countdowns.
-   - **Google Colab (`colab`)**: Executes `colab whoami` and `colab usage` (`google-colab-cli`) to sync live Compute Unit (CU) balance and display an **active GPU anti-idle warning** whenever `activeAssignments > 0` so you never leave a T4/L4/A100 burning silently.
+2. **Live Local CLI Probes & macOS "Glass" Quota Reset Chime (Zero-Token, Auto-Refreshed Every 5 Minutes)**
+   - **Antigravity Dual-Engine Telemetry (`agy`)**: Executes `AGY_CLI_DISABLE_AUTO_UPDATE=true agy -p "/usage" --output-format json` to display both **Gemini** (`5h` + `Weekly`) and **Claude / GPT** (`5h` + `Weekly`) live quotas with exact reset countdowns.
+   - **Quota Reset System Glass Chime (`SoundEngine`)**: Automatically detects genuine upward quota resets (`5h` or `Weekly` returning to full) without false alarms on startup, playing native macOS **Glass** with a 1-click mute toggle.
+   - **Global Extra Reset Radar & Community Prayer (`GlobalResetTracker`)**: Integrates with [antigravityreset.com](https://antigravityreset.com/) to track Varun Mohan's (`@_mohansolo`) ad-hoc all-user extra reset announcements (`Last reset`, `Avg. interval`, cycle readiness progress, latest verified tweet excerpt, and a live `🙏 Pray` global counter with country flags) — automatically chiming **Glass** and refreshing `agy /usage` when a new global reset lands.
+   - **Google Colab (`colab`)**: Executes `colab whoami` and `colab usage` (`google-colab-cli`) to sync live Compute Unit (CU) balance and display an **active GPU anti-idle warning** whenever `activeAssignments > 0`.
 
 3. **Two-Phase Pure-Browser Login + Silent `--headless=new` CDP Multi-Account Sync**
    - **Never touches or decrypts** your personal Safari/Chrome/Brave cookies, and **never uses embedded `WKWebView`** (which Google blocks under RFC 8252 as *"This browser or app may not be secure"*).
@@ -82,7 +88,11 @@ chmod +x build.sh
 open build/AgyBar.app
 ```
 
-`./build.sh` compiles and runs all 15 native Swift unit test suites first, then builds `build/AgyBar.app` with an ad-hoc signature and generated `AppIcon.icns`.
+`./build.sh` runs the parser/regression suites and isolated state integration tests, then builds `build/AgyBar.app` with an ad-hoc signature and generated `AppIcon.icns`. Tests use temporary storage and fake services; they do not sign in to Google or modify your accounts.
+
+The build targets **macOS 14.0** and verifies the executable's actual deployment target, architecture, and signature. It produces a **single-architecture** app matching `uname -m`, not a Universal app. Use `BUILD_ARCH=arm64 ./build.sh` for Apple Silicon or `BUILD_ARCH=x86_64 ./build.sh` for Intel; running the tests also requires a compatible runtime. Validate a packaged executable with `./build.sh --verify-binary PATH`. Run the build-script regression checks with `bash Tests/BuildTests.sh`.
+
+If account storage cannot be decoded or changes externally, account writes stop and a persistent warning appears. The original file and browser profiles are retained; recovery copies use `accounts.recovery-*.json`, and successful saves preserve `accounts.last-good.json`. Repair the account file and restart before resuming writes. A failed web source keeps its previous balance with a stale-data warning; only a verified empty result clears it. USD totals and runway use static FX estimates; ambiguous legacy yen symbols and unsupported currencies are excluded from converted totals until their currency is verified.
 
 ---
 
@@ -102,13 +112,19 @@ Haven't claimed your perks yet? Start with Step 1 **[Milk Google (`milk-google`)
 
 ### ✨ 核心功能
 
-1. **极简纯原生 macOS 14+ 菜单栏应用**
-   - 纯正 `SwiftUI` + `AppKit` 编写（`swiftc -O` 编译，零第三方依赖、无 Node.js、无 Electron）：**完整 `.app` 仅约 ~2.7 MB，二进制仅约 ~1.2 MB**。
-   - **动态菜单栏图标**：AppKit 原生绘制的抛物线 **"A" 字拱门** + 底部**实时 Antigravity 周配额进度条**，搭配自动去重后的可用 VPS 总金额与 Colab 活跃 GPU 提醒（`🔥GPU:N`）。
+1. **极简纯原生 macOS 14+ 菜单栏应用（三皮肤 · 深浅模式切换 · 中英双语）**
+   - 纯正 `SwiftUI` + `AppKit` 编写（`swiftc -O` 编译，零第三方依赖、无 Node.js、无 Electron）。
+   - **3 套内置原生皮肤 + 专属状态栏动态图标**：
+     - **健康环（默认）**：Apple Watch 同心双环（`Gemini` 与 `Claude·GPT` `5h + 周`）+ 苹果控制中心柔雾分组 + 顶部菜单栏双同心微环图标。
+     - **瑞士极简**：暖瓷白 / 哑光石墨灰无框细线账本 + 4 联 `240°` 精密刻度表盘 + 顶部菜单栏极简表盘 A 图标。
+     - **晶透座舱**：一字型 4 节点轨道微环 + macOS 存储风格 `$300/$100` 资金占比条 + 顶沿高光 VPS 刀片 + 经典抛物线 `"A"` 拱门进度条图标。
+   - **一键深浅模式与中英切换**：面板内直接支持 **跟随系统 / 浅色 / 深色** 实时切换，以及 **简体中文 ↔ English** 全界面双语切换。
 
-2. **本地 CLI 实时探针（0 Token 消耗，每 5 分钟自动刷新）**
-   - **Antigravity (`agy`)**：调用 `AGY_CLI_DISABLE_AUTO_UPDATE=true agy -p "/usage" --output-format json`，实时显示 5 小时与每周额度剩余百分比及刷新倒计时。
-   - **Google Colab (`colab`)**：调用 `colab whoami` 与 `colab usage`（`google-colab-cli`），实时同步算力单元（CU）余额，并在检测到 `activeAssignments > 0` 时展示**活跃 GPU 防空烧提醒**，防止忘记关机烧光 T4/L4/A100 算力。
+2. **本地 CLI 实时探针与系统 `Glass` 满血提示音（0 Token 消耗，每 5 分钟自动刷新）**
+   - **Antigravity 双引擎实时配额 (`agy`)**：调用 `AGY_CLI_DISABLE_AUTO_UPDATE=true agy -p "/usage" --output-format json`，同时监控 **Gemini** 与 **Claude / GPT** 各自的 5 小时与周配额及倒计时。
+   - **系统 `Glass` 满血提示音**：精准识别 5 小时或周配额回升满血瞬间（冷启动零误报），自动播放清脆的 macOS 原生琉璃音（`Glass`），面板右上角支持一键静音开关。
+   - **全员额外满血重置雷达与全球祈祷（`antigravityreset.com`）**：联动追踪 Varun Mohan（`@_mohansolo`）全员额外重置公告（显示距上次重置时长、历史均隔周期进度、原帖摘要，以及实时全球 **`🙏 祈祷`** 计数与国家/地区旗帜榜）；检测到新一轮全员大赦时自动响起 `Glass` 提示音并刷新本地配额。
+   - **Google Colab (`colab`)**：调用 `colab whoami` 与 `colab usage`（`google-colab-cli`），实时同步算力单元（CU）余额并在有活跃 GPU 时触发防空烧警示。
 
 3. **两阶段纯净浏览器登录 + 静默 `--headless=new` CDP 多账号同步**
    - **绝不读取或解密**你日常使用的 Safari/Chrome/Brave 个人 Cookie，也不使用会被 Google RFC 8252 策略拦截的内置 `WKWebView`。
@@ -149,7 +165,11 @@ chmod +x build.sh
 open build/AgyBar.app
 ```
 
-`./build.sh` 会先编译并运行全部 15 组原生 Swift 单元测试，随后构建带图标与本地签名的 `build/AgyBar.app`。
+`./build.sh` 先运行解析器回归测试和独立的状态集成测试，再构建带图标与本地签名的 `build/AgyBar.app`。测试使用临时目录和模拟服务，不登录 Google，也不修改真实账号。
+
+构建固定最低系统版本为 **macOS 14.0**，并检查二进制的实际最低系统版本、架构和签名。默认生成与 `uname -m` 一致的**单架构**应用，并非 Universal 包。Apple Silicon 使用 `BUILD_ARCH=arm64 ./build.sh`，Intel 使用 `BUILD_ARCH=x86_64 ./build.sh`；执行测试同样需要兼容的运行环境。发行包解压后可运行 `./build.sh --verify-binary 可执行文件路径` 校验；构建脚本回归检查为 `bash Tests/BuildTests.sh`。
+
+账号文件损坏或被外部修改时，应用会暂停账号写入并持续显示告警，保留原文件及登录目录。恢复副本为 `accounts.recovery-*.json`，成功保存前会保留 `accounts.last-good.json`；请修复账号文件并重启后再继续操作。网页某一来源读取失败时保留旧余额并标记可能过时，只有确认空结果才清零。美元合计与续航使用静态汇率估算；旧数据中无法区分人民币与日元的符号，以及不支持换算的币种，会保留原金额但暂不纳入折算合计。
 
 ---
 

@@ -12,18 +12,48 @@ on:
 jobs:
   build-macos:
     runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
+      - name: Select runner-native architecture
+        run: |
+          # Deliberately publish one native slice; do not infer it from the runner label.
+          arch="$(uname -m)"
+          case "$arch" in
+            arm64|x86_64) ;;
+            *) echo "Unsupported runner architecture: $arch" >&2; exit 1 ;;
+          esac
+          echo "BUILD_ARCH=$arch" >> "$GITHUB_ENV"
+      - name: Check build contract
+        run: |
+          bash -n build.sh
+          bash -n Tests/BuildTests.sh
+          bash Tests/BuildTests.sh
       - name: Run Tests & Build .app
         run: |
           chmod +x build.sh
           ./build.sh
-      - name: Package .app with ditto
+      - name: Package and verify release archive
         run: |
-          cd build
-          ditto -c -k --keepParent AgyBar.app AgyBar-macos.zip
+          archive="build/AgyBar-macos-${BUILD_ARCH}.zip"
+          ditto -c -k --keepParent build/AgyBar.app "$archive"
+          test -s "$archive"
+          extracted="$(mktemp -d)"
+          trap 'rm -rf "$extracted"' EXIT
+          ditto -x -k "$archive" "$extracted"
+          app="$extracted/AgyBar.app"
+          ./build.sh --verify-binary "$app/Contents/MacOS/AgyBar"
+          codesign --verify --deep --strict "$app"
+          minimum="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")"
+          test "$minimum" = "$MACOSX_DEPLOYMENT_TARGET"
+          cmp build/AgyBar.app/Contents/MacOS/AgyBar "$app/Contents/MacOS/AgyBar"
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AgyBar-macos
-          path: build/AgyBar-macos.zip
+          name: AgyBar-macos-${{ env.BUILD_ARCH }}
+          path: build/AgyBar-macos-${{ env.BUILD_ARCH }}.zip
+          if-no-files-found: error

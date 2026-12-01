@@ -1,6 +1,45 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Single-architecture build: defaults to uname -m, never a universal binary.
+# Override with BUILD_ARCH=arm64 or BUILD_ARCH=x86_64. Tests execute that
+# architecture too, so cross-architecture builds need a compatible runtime.
+# Keep the compiler, binary checks, and Info.plist on the same fixed minimum.
+export MACOSX_DEPLOYMENT_TARGET=14.0
+BUILD_ARCH="${BUILD_ARCH-$(uname -m)}"
+case "$BUILD_ARCH" in
+  arm64|x86_64) ;;
+  *) echo "error: unsupported BUILD_ARCH '$BUILD_ARCH'; use arm64 or x86_64" >&2; exit 1 ;;
+esac
+
+verify_binary() {
+  local binary="$1" actual_arch build_info minos platform
+  [ -f "$binary" ] || { echo "error: missing binary: $binary" >&2; return 1; }
+  actual_arch="$(xcrun lipo -archs "$binary")"
+  if [ "$actual_arch" != "$BUILD_ARCH" ]; then
+    echo "error: $binary architecture '$actual_arch'; expected only $BUILD_ARCH" >&2
+    return 1
+  fi
+  build_info="$(xcrun vtool -show-build "$binary")"
+  minos="$(awk '$1 == "minos" { print $2 }' <<< "$build_info")"
+  platform="$(awk '$1 == "platform" { print $2 }' <<< "$build_info")"
+  if [ "$platform" != "MACOS" ] || { [ "$minos" != "$MACOSX_DEPLOYMENT_TARGET" ] && [ "$minos" != "$MACOSX_DEPLOYMENT_TARGET.0" ]; }; then
+    echo "error: $binary platform '$platform', minos '$minos'; expected MACOS $MACOSX_DEPLOYMENT_TARGET" >&2
+    return 1
+  fi
+  echo "==> Verified $binary: $actual_arch, macOS $minos"
+}
+
+# Used by CI to validate the executable extracted from the release archive.
+if [ "$#" -ne 0 ]; then
+  if [ "$#" -eq 2 ] && [ "$1" = "--verify-binary" ]; then
+    verify_binary "$2"
+    exit 0
+  fi
+  echo "Usage: [BUILD_ARCH=arm64|x86_64] $0 [--verify-binary PATH]" >&2
+  exit 1
+fi
+
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="AgyBar"
 BUILD_DIR="$ROOT_DIR/build"
@@ -8,34 +47,44 @@ APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 MACOS_DIR="$APP_BUNDLE/Contents/MacOS"
 RESOURCES_DIR="$APP_BUNDLE/Contents/Resources"
 
-echo "==> 1. Running native Swift unit tests..."
+APP_SOURCES=("$ROOT_DIR"/Sources/*.swift)
+RUNTIME_SOURCES=()
+for source in "${APP_SOURCES[@]}"; do
+  if [ "${source##*/}" != "AppMain.swift" ]; then
+    RUNTIME_SOURCES+=("$source")
+  fi
+done
+SWIFT_FLAGS=(-O -swift-version 5 -parse-as-library
+  -target "$BUILD_ARCH-apple-macosx$MACOSX_DEPLOYMENT_TARGET"
+  -framework AppKit -framework SwiftUI -framework Combine)
+
+echo "==> Target: $BUILD_ARCH, macOS $MACOSX_DEPLOYMENT_TARGET (single architecture)"
+echo "==> 1. Running Swift parser unit tests..."
 mkdir -p "$BUILD_DIR"
-swiftc -O -swift-version 5 \
-  -parse-as-library \
-  "$ROOT_DIR/Sources/Models.swift" \
-  "$ROOT_DIR/Sources/Parsers.swift" \
+swiftc "${SWIFT_FLAGS[@]}" \
+  "${RUNTIME_SOURCES[@]}" \
   "$ROOT_DIR/Tests/ParsersTests.swift" \
   -o "$BUILD_DIR/ParsersTests"
+verify_binary "$BUILD_DIR/ParsersTests"
 "$BUILD_DIR/ParsersTests"
 
-echo "==> 2. Compiling native macOS menu bar app ($APP_NAME)..."
+echo "==> 2. Running Swift state integration tests..."
+swiftc "${SWIFT_FLAGS[@]}" \
+  "${RUNTIME_SOURCES[@]}" \
+  "$ROOT_DIR/Tests/StateTests.swift" \
+  -o "$BUILD_DIR/StateTests"
+verify_binary "$BUILD_DIR/StateTests"
+"$BUILD_DIR/StateTests"
+
+echo "==> 3. Compiling macOS menu bar app ($APP_NAME)..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
-swiftc -O -swift-version 5 \
-  -parse-as-library \
-  -framework AppKit \
-  -framework SwiftUI \
-  -framework Combine \
-  "$ROOT_DIR/Sources/Models.swift" \
-  "$ROOT_DIR/Sources/Parsers.swift" \
-  "$ROOT_DIR/Sources/LocalCLIProbe.swift" \
-  "$ROOT_DIR/Sources/WebSyncEngine.swift" \
-  "$ROOT_DIR/Sources/MenuBarViews.swift" \
-  "$ROOT_DIR/Sources/AppMain.swift" \
+swiftc "${SWIFT_FLAGS[@]}" \
+  "${APP_SOURCES[@]}" \
   -o "$MACOS_DIR/$APP_NAME"
 
-cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
+cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -57,11 +106,11 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.4</string>
+  <string>1.2.2</string>
   <key>CFBundleVersion</key>
-  <string>5</string>
+  <string>10</string>
   <key>LSMinimumSystemVersion</key>
-  <string>14.0</string>
+  <string>$MACOSX_DEPLOYMENT_TARGET</string>
   <key>LSUIElement</key>
   <true/>
   <key>NSHighResolutionCapable</key>
@@ -89,7 +138,9 @@ if [ -f "$ICON_SRC" ]; then
   rm -rf "$ICONSET"
 fi
 
-codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
+verify_binary "$MACOS_DIR/$APP_NAME"
 
 SIZE=$(du -sh "$APP_BUNDLE" | awk '{print $1}')
-echo "==> Done! Built $APP_BUNDLE ($SIZE)"
+echo "==> Done! Built $APP_BUNDLE ($SIZE, $BUILD_ARCH, macOS $MACOSX_DEPLOYMENT_TARGET)"

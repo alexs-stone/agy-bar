@@ -15,7 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            button.image = AgyMenuBarIconRenderer.makeTemplateIcon(quotaFraction: nil)
+            button.image = AgyMenuBarIconRenderer.makeTemplateIcon(skin: state.selectedSkin)
             button.image?.accessibilityDescription = "Agy Bar"
             button.imagePosition = .imageLeading
             button.action = #selector(togglePopover(_:))
@@ -24,23 +24,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         popover = NSPopover()
-        popover.contentSize = NSSize(width: 416, height: 625)
+        popover.contentSize = NSSize(width: 428, height: 690)
         popover.behavior = .transient
+        popover.appearance = state.appearanceMode.nsAppearance
         popover.contentViewController = NSHostingController(
             rootView: MenuBarPopoverView(state: state, webSync: state.webSync)
         )
 
-        Publishers.Merge4(
-            state.$accounts.map { _ in () },
-            state.$agyQuota.map { _ in () },
-            state.$colabLive.map { _ in () },
-            state.webSync.$shortMenuBarStatus.map { _ in () }
-        )
+        Publishers.MergeMany([
+            state.$accounts.map { _ in () }.eraseToAnyPublisher(),
+            state.$agyQuota.map { _ in () }.eraseToAnyPublisher(),
+            state.$colabLive.map { _ in () }.eraseToAnyPublisher(),
+            state.$selectedSkin.map { _ in () }.eraseToAnyPublisher(),
+            state.webSync.$shortMenuBarStatus.map { _ in () }.eraseToAnyPublisher()
+        ])
         .receive(on: RunLoop.main)
         .sink { [weak self] _ in
             self?.updateStatusButton()
         }
         .store(in: &cancellables)
+
+        state.$appearanceMode
+            .receive(on: RunLoop.main)
+            .sink { [weak self] mode in
+                self?.popover.appearance = mode.nsAppearance
+            }
+            .store(in: &cancellables)
 
         state.refreshLocalCLIs()
 
@@ -62,7 +71,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateStatusButton() {
-        let img = AgyMenuBarIconRenderer.makeTemplateIcon(quotaFraction: state.agyQuota?.geminiWeekly?.remainingFraction)
+        let img = AgyMenuBarIconRenderer.makeTemplateIcon(
+            skin: state.selectedSkin,
+            quota5h: state.agyQuota?.geminiFiveHour?.remainingFraction,
+            quotaWeekly: state.agyQuota?.geminiWeekly?.remainingFraction
+        )
         img.accessibilityDescription = "Agy Bar"
         statusItem.button?.image = img
         statusItem.button?.title = " \(state.menuBarTitle)"
